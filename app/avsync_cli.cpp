@@ -3,16 +3,26 @@
 
 #include "hal/DeviceInfo.h"
 
+#include "engine/patterns/FlashBeep.h"
+
 #ifdef AVSYNC_HAVE_DECKLINK
+#include "hal/decklink/DeckLinkPlayback.h"
 #include "hal/decklink/DeckLinkProbe.h"
 #include "hal/decklink/DuplexTest.h"
 #endif
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <iostream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using avsync::hal::DeviceInfo;
@@ -207,7 +217,108 @@ int cmdProbe(const std::vector<std::string>& args) {
     return kExitNotReady;
 }
 
+std::atomic<bool> gInterrupted{false};
+extern "C" void onSignal(int) { gInterrupted = true; }
+
+// Parses "1,2", "1-4,9" or "all" into 1-based channel numbers.
+std::vector<int> parseChannels(const std::string& spec) {
+    std::vector<int> out;
+    if (spec == "all") {
+        for (int c = 1; c <= 16; ++c) out.push_back(c);
+        return out;
+    }
+    std::stringstream ss(spec);
+    std::string part;
+    while (std::getline(ss, part, ',')) {
+        auto dash = part.find('-');
+        if (dash == std::string::npos) {
+            out.push_back(std::stoi(part));
+        } else {
+            int a = std::stoi(part.substr(0, dash)), b = std::stoi(part.substr(dash + 1));
+            if (a > b) throw std::invalid_argument("bad channel range");
+            for (int c = a; c <= b; ++c) out.push_back(c);
+        }
+    }
+    return out;
+}
+
 #ifdef AVSYNC_HAVE_DECKLINK
+int cmdGenerate(const std::vector<std::string>& args) {
+    avsync::engine::FlashBeepConfig cfg;
+    int device = 0;
+    double seconds = 0;  // 0 = until interrupted
+    try {
+        for (size_t i = 0; i < args.size(); ++i) {
+            const std::string& a = args[i];
+            auto value = [&]() -> const std::string& {
+                if (i + 1 >= args.size()) throw std::invalid_argument(a + " needs a value");
+                return args[++i];
+            };
+            if (a == "--offset-ms") cfg.offsetMs = std::stod(value());
+            else if (a == "--period") cfg.periodSeconds = std::stod(value());
+            else if (a == "--level") cfg.levelDbfs = std::stod(value());
+            else if (a == "--channels") cfg.burstChannels = parseChannels(value());
+            else if (a == "--seconds") seconds = std::stod(value());
+            else if (a == "--device") device = std::stoi(value());
+            else throw std::invalid_argument("unknown option '" + a + "'");
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "generate: %s\n", e.what());
+        return kExitUsage;
+    }
+
+    std::unique_ptr<avsync::engine::FlashBeep> pattern;
+    try {
+        pattern = std::make_unique<avsync::engine::FlashBeep>(cfg);
+    } catch (const std::invalid_argument& e) {
+        std::fprintf(stderr, "generate: %s\n", e.what());
+        return kExitUsage;
+    }
+
+    avsync::hal::decklink::DeckLinkPlayback playback(device);
+    std::string error;
+    if (!playback.start(*pattern, error)) {
+        std::fprintf(stderr, "generate: %s\n", error.c_str());
+        return kExitNoDevice;
+    }
+
+    std::string chans;
+    for (int c : cfg.burstChannels) chans += (chans.empty() ? "" : ",") + std::to_string(c);
+    std::printf("Generating FlashBeep 1080i50 on %s\n", playback.name().c_str());
+    std::printf("  Flash every %.2f s (%d frames); 1 kHz burst, 1 frame, %.1f dBFS on channel(s) %s\n",
+                cfg.periodSeconds, pattern->periodFrames(), cfg.levelDbfs, chans.c_str());
+    std::printf("  Intentional audio offset: %+.3f ms (%+lld samples)%s\n", pattern->appliedOffsetMs(),
+                static_cast<long long>(pattern->offsetSamples()),
+                pattern->appliedOffsetMs() > 0 ? ", audio late" : pattern->appliedOffsetMs() < 0 ? ", audio early" : "");
+    std::printf("  %s. Press Ctrl+C to stop.\n\n",
+                seconds > 0 ? ("Running for " + std::to_string(int(seconds)) + " s").c_str() : "Running");
+    std::fflush(stdout);
+
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    const auto start = std::chrono::steady_clock::now();
+    int lastReport = 0;
+    while (!gInterrupted) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        if (seconds > 0 && t >= seconds) break;
+        if (int(t) >= lastReport + 5) {
+            lastReport = int(t);
+            auto s = playback.stats();
+            std::printf("  %5ds  frames out %7llu  late %llu  dropped %llu\n", lastReport,
+                        static_cast<unsigned long long>(s.framesCompleted), static_cast<unsigned long long>(s.framesLate),
+                        static_cast<unsigned long long>(s.framesDropped));
+            std::fflush(stdout);
+        }
+    }
+    playback.stop();
+    auto s = playback.stats();
+    std::printf("\nStopped. %llu frames played, %llu late, %llu dropped.\n",
+                static_cast<unsigned long long>(s.framesCompleted), static_cast<unsigned long long>(s.framesLate),
+                static_cast<unsigned long long>(s.framesDropped));
+    return (s.framesLate || s.framesDropped) ? kExitNotReady : kExitOk;
+}
+
 int cmdDuplexTest(const std::vector<std::string>& args) {
     avsync::hal::decklink::DuplexTestOptions opts;
     bool asJson = false;
@@ -313,6 +424,13 @@ void usage() {
                  "                   Plays 1080i50 with a frame counter and 16 channels of 1 kHz tone\n"
                  "                   (ch n at -(17+n) dBFS) while capturing, and checks the loop.\n"
                  "                   Default 10 s.\n"
+                 "  generate [--offset-ms X] [--period S] [--level DBFS] [--channels LIST]\n"
+                 "           [--seconds N] [--device N]\n"
+                 "                   Play the FlashBeep pattern: a white frame every S seconds\n"
+                 "                   (default 2) with a one-frame 1 kHz burst at DBFS (default -18)\n"
+                 "                   on LIST (e.g. 1,2 or 1-16 or all; default 1,2). X shifts the\n"
+                 "                   audio, in ms; positive = audio late. Runs until Ctrl+C unless\n"
+                 "                   --seconds is given.\n"
                  "\n"
                  "Exit status: 0 pass/ready, 1 no device or driver, 2 a check failed, 64 usage error.\n");
 }
@@ -329,6 +447,7 @@ int main(int argc, char** argv) {
     if (cmd == "probe") return cmdProbe(args);
 #ifdef AVSYNC_HAVE_DECKLINK
     if (cmd == "duplex-test") return cmdDuplexTest(args);
+    if (cmd == "generate") return cmdGenerate(args);
 #endif
     std::fprintf(stderr, "Unknown command '%s'\n\n", cmd.c_str());
     usage();

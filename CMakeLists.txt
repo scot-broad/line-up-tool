@@ -8,6 +8,8 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
+option(BUILD_TESTS "Build unit tests (needs Catch2 v3)" ON)
+
 # Path to the DeckLink SDK's "Linux" folder (the one containing include/).
 # The SDK is not committed; without it the DeckLink backend is skipped.
 set(DECKLINK_SDK_DIR "$ENV{DECKLINK_SDK_DIR}" CACHE PATH "DeckLink SDK Linux folder")
@@ -16,6 +18,15 @@ find_package(nlohmann_json 3 REQUIRED)
 
 add_library(avsync_warnings INTERFACE)
 target_compile_options(avsync_warnings INTERFACE -Wall -Wextra -Wpedantic)
+
+# Signal generation and (later) analysis. No vendor SDK dependencies, so it builds
+# and is unit-tested anywhere.
+add_library(avsync_engine STATIC
+  engine/FrameCode.cpp
+  engine/TextOverlay.cpp
+  engine/patterns/FlashBeep.cpp)
+target_include_directories(avsync_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(avsync_engine PRIVATE avsync_warnings)
 
 if(DECKLINK_SDK_DIR AND EXISTS "${DECKLINK_SDK_DIR}/include/DeckLinkAPI.h")
   message(STATUS "DeckLink SDK: ${DECKLINK_SDK_DIR}")
@@ -29,6 +40,7 @@ if(DECKLINK_SDK_DIR AND EXISTS "${DECKLINK_SDK_DIR}/include/DeckLinkAPI.h")
 
   add_library(avsync_decklink STATIC
     hal/decklink/DeckLinkProbe.cpp
+    hal/decklink/DeckLinkPlayback.cpp
     hal/decklink/DuplexTest.cpp)
   target_include_directories(avsync_decklink PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(avsync_decklink PUBLIC decklink_dispatch PRIVATE avsync_warnings)
@@ -39,8 +51,21 @@ endif()
 
 add_executable(avsync_cli app/avsync_cli.cpp)
 target_include_directories(avsync_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(avsync_cli PRIVATE nlohmann_json::nlohmann_json avsync_warnings)
+target_link_libraries(avsync_cli PRIVATE avsync_engine nlohmann_json::nlohmann_json avsync_warnings)
 if(AVSYNC_HAVE_DECKLINK)
   target_compile_definitions(avsync_cli PRIVATE AVSYNC_HAVE_DECKLINK)
   target_link_libraries(avsync_cli PRIVATE avsync_decklink)
+endif()
+
+if(BUILD_TESTS)
+  find_package(Catch2 3 QUIET)
+  if(Catch2_FOUND)
+    enable_testing()
+    add_executable(avsync_tests tests/test_flashbeep.cpp)
+    target_link_libraries(avsync_tests PRIVATE avsync_engine Catch2::Catch2WithMain avsync_warnings)
+    include(Catch)
+    catch_discover_tests(avsync_tests)
+  else()
+    message(WARNING "Catch2 v3 not found: unit tests not built")
+  endif()
 endif()
