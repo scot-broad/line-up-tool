@@ -1,0 +1,29 @@
+# systemd unit for avsyncd, the A/V sync service and web interface (port 80).
+#
+# Install (from the repository on the Ubuntu Server):
+#   sudo systemctl link /home/broadcasting/avsync/deploy/avsyncd.service
+#   sudo systemctl enable --now avsyncd
+# Logs: journalctl -u avsyncd -f
+#
+# It runs as the normal user; CAP_NET_BIND_SERVICE lets it bind port 80 without root.
+# Stop it (sudo systemctl stop avsyncd) before running avsync_cli capture commands:
+# only one program can use the card's input at a time.
+[Unit]
+Description=A/V sync measurement service (avsyncd)
+After=network-online.target DesktopVideoHelper.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=broadcasting
+Environment=HOME=/home/broadcasting
+WorkingDirectory=/home/broadcasting/avsync
+ExecStart=/home/broadcasting/avsync/build/avsyncd --config /home/broadcasting/.config/avsync/config.yaml
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

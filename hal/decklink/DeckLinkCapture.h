@@ -15,7 +15,9 @@
 
 #include "hal/ICaptureDevice.h"
 
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace avsync::hal::decklink {
 
@@ -33,6 +35,19 @@ public:
 
     // How many times the input streams were restarted to clear bad audio timestamps.
     int timestampResyncs() const;
+
+    // Picture preview for monitoring only. When enabled, every 5th frame the callback
+    // copies a 640x360 nearest-neighbour subsample (YUV, 3 bytes per pixel) into a
+    // buffer, skipping the copy if a reader holds it. It is not part of the measurement
+    // and cannot change any timestamp. latestPreview() returns false if nothing is newer
+    // than `sinceSeq`.
+    struct Preview {
+        static constexpr int kWidth = 640, kHeight = 360;
+        uint64_t seq = 0;
+        std::vector<uint8_t> yuv;  // kWidth * kHeight * 3, Y U V per pixel
+    };
+    void enablePreview(bool on);
+    bool latestPreview(Preview& out, uint64_t sinceSeq) const;
 
 private:
     struct Impl;

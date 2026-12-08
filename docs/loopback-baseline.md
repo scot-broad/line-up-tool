@@ -47,6 +47,6 @@ The raw loopback reading at 0 ms offset (output → short SDI cable → input on
 ## Remaining notes
 
 - The driver fault was seen with Desktop Video 16.6 on kernel 7.0.0-44. It may be worth reporting to Blackmagic with the `loopback-study` output.
-- Calibration (Phase 4) should store the loopback baseline (about +0.57 ms on this card and cable) and allow ±0.05 ms between restarts.
+- Calibration now stores the loopback baseline (the web interface's *Calibrate* button; +0.562 ms on this card and cable on 8 December). Expect ±0.02 ms (one sample) between driver restarts.
 - The loopback measures output and input together. Splitting the embed and de-embed contributions needs an external reference (for example a known-good generator), which is planned with calibration.
 

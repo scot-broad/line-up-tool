@@ -1,9 +1,10 @@
 // avsync_cli: command-line front end for the A/V sync and line-up tool.
-// Phase 1 provides `probe`; `generate`, `measure` and `selftest` follow in Phases 2-3.
+// Commands: probe, duplex-test, generate, measure, selftest, loopback-study (see usage()).
 
 #include "hal/DeviceInfo.h"
 
 #include "engine/Measurement.h"
+#include "engine/patterns/ClipSource.h"
 #include "engine/patterns/FlashBeep.h"
 
 #ifdef AVSYNC_HAVE_DECKLINK
@@ -250,6 +251,7 @@ std::vector<int> parseChannels(const std::string& spec) {
 #ifdef AVSYNC_HAVE_DECKLINK
 int cmdGenerate(const std::vector<std::string>& args) {
     avsync::engine::FlashBeepConfig cfg;
+    avsync::engine::ClipConfig clip;
     int device = 0;
     double seconds = 0;  // 0 = until interrupted
     try {
@@ -259,10 +261,12 @@ int cmdGenerate(const std::vector<std::string>& args) {
                 if (i + 1 >= args.size()) throw std::invalid_argument(a + " needs a value");
                 return args[++i];
             };
-            if (a == "--offset-ms") cfg.offsetMs = std::stod(value());
+            if (a == "--offset-ms") cfg.offsetMs = clip.offsetMs = std::stod(value());
             else if (a == "--period") cfg.periodSeconds = std::stod(value());
             else if (a == "--level") cfg.levelDbfs = std::stod(value());
             else if (a == "--channels") cfg.burstChannels = parseChannels(value());
+            else if (a == "--clip") clip.prefix = value();
+            else if (a == "--pairs") clip.pairs = parseChannels(value());
             else if (a == "--seconds") seconds = std::stod(value());
             else if (a == "--device") device = std::stoi(value());
             else throw std::invalid_argument("unknown option '" + a + "'");
@@ -272,29 +276,40 @@ int cmdGenerate(const std::vector<std::string>& args) {
         return kExitUsage;
     }
 
+    std::unique_ptr<avsync::hal::IPlaybackSource> clipSource;
     std::unique_ptr<avsync::engine::FlashBeep> pattern;
     try {
-        pattern = std::make_unique<avsync::engine::FlashBeep>(cfg);
-    } catch (const std::invalid_argument& e) {
+        if (!clip.prefix.empty()) {
+            auto c = std::make_unique<avsync::engine::ClipSource>(clip);
+            std::printf("Playing clip %s (%d frames, looped) on pair(s)", clip.prefix.c_str(), c->frames());
+            for (int p : clip.pairs) std::printf(" %d", p);
+            std::printf("; audio offset %+.3f ms\n", c->appliedOffsetMs());
+            clipSource = std::move(c);
+        } else {
+            pattern = std::make_unique<avsync::engine::FlashBeep>(cfg);
+        }
+    } catch (const std::exception& e) {
         std::fprintf(stderr, "generate: %s\n", e.what());
         return kExitUsage;
     }
 
     avsync::hal::decklink::DeckLinkPlayback playback(device);
     std::string error;
-    if (!playback.start(*pattern, error)) {
+    if (!playback.start(clipSource ? *clipSource : static_cast<avsync::hal::IPlaybackSource&>(*pattern), error)) {
         std::fprintf(stderr, "generate: %s\n", error.c_str());
         return kExitNoDevice;
     }
 
     std::string chans;
     for (int c : cfg.burstChannels) chans += (chans.empty() ? "" : ",") + std::to_string(c);
+    if (pattern) {
     std::printf("Generating FlashBeep 1080i50 on %s\n", playback.name().c_str());
     std::printf("  Flash every %.2f s (%d frames); 1 kHz burst, 1 frame, %.1f dBFS on channel(s) %s\n",
                 cfg.periodSeconds, pattern->periodFrames(), cfg.levelDbfs, chans.c_str());
     std::printf("  Intentional audio offset: %+.3f ms (%+lld samples)%s\n", pattern->appliedOffsetMs(),
                 static_cast<long long>(pattern->offsetSamples()),
                 pattern->appliedOffsetMs() > 0 ? ", audio late" : pattern->appliedOffsetMs() < 0 ? ", audio early" : "");
+    }
     std::printf("  %s. Press Ctrl+C to stop.\n\n",
                 seconds > 0 ? ("Running for " + std::to_string(int(seconds)) + " s").c_str() : "Running");
     std::fflush(stdout);
@@ -439,9 +454,9 @@ int cmdMeasure(const std::vector<std::string>& args) {
     for (const auto& c : s.channels) {
         std::printf("  %s\n", channelSummary(c).c_str());
         if (c.count)
-            std::printf("       min %+.2f  max %+.2f  mean %+.3f ms; level %.1f dBFS, SNR %.0f dB, %.1f Hz, polarity %s, "
+            std::printf("       %s: min %+.2f  max %+.2f  mean %+.3f ms; level %.1f dBFS, SNR %.0f dB, %.1f Hz, polarity %s, "
                         "confidence %.0f%%%s\n",
-                        c.minMs, c.maxMs, c.meanMs, c.levelDbfs, c.snrDb, c.frequencyHz,
+                        c.pattern.c_str(), c.minMs, c.maxMs, c.meanMs, c.levelDbfs, c.snrDb, c.frequencyHz,
                         c.polarity < 0 ? "inverted" : "normal", 100 * c.confidence,
                         c.driftMsPerMin ? (", drift " + std::to_string(*c.driftMsPerMin) + " ms/min").c_str() : "");
     }
@@ -866,6 +881,10 @@ void usage() {
                  "                   on LIST (e.g. 1,2 or 1-16 or all; default 1,2). X shifts the\n"
                  "                   audio, in ms; positive = audio late. Runs until Ctrl+C unless\n"
                  "                   --seconds is given.\n"
+                 "  generate --clip PREFIX [--pairs LIST] [--offset-ms X] [--seconds N]\n"
+                 "                   Loop a decoded clip (scripts/prepare_clip.sh) instead, e.g. the\n"
+                 "                   Sync-it clip. Its stereo audio goes on each pair in LIST\n"
+                 "                   (1-8, default all). X shifts the audio as above.\n"
                  "  measure [--channels LIST] [--seconds N] [--device N] [--verbose]\n"
                  "                   Measure A/V offset of a FlashBeep signal on the SDI input.\n"
                  "                   Default channels 1,2. Raw readings (no calibration yet).\n"

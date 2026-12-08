@@ -13,6 +13,9 @@
 // (an interval of a whole number of periods) is tolerated; any other change makes the
 // period unconfirmed again.
 //
+// Patterns: every flash is paired with bursts from any of cfg.patterns (FlashBeep and
+// SyncIt by default); see engine/patterns/Patterns.h.
+//
 // Readings here are raw (burst onset - flash time). Calibration is applied by the caller.
 #pragma once
 
@@ -20,8 +23,10 @@
 #include "engine/ReadingFilter.h"
 #include "engine/SyncMatcher.h"
 #include "engine/ToneDetector.h"
+#include "engine/patterns/Patterns.h"
 #include "hal/CapturedFrame.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -32,7 +37,8 @@ namespace avsync::engine {
 struct MeasurementConfig {
     std::vector<int> channels{1, 2};  // 1-based
     ReadingFilterConfig filter;
-    ToneDetector::Params tone;
+    // One detector per pattern on every channel; by default every known pattern.
+    std::vector<ToneDetector::Params> patterns = patterns::all();
     double defaultPeriodSeconds = 2.0;  // used for timeouts until the period is measured
     double periodToleranceMs = 2.0;
 };
@@ -50,7 +56,10 @@ struct MeasurementStatus {
              resets = 0;
     std::string lastWarning;
     std::vector<ChannelStatus> channels;
-    std::vector<double> noiseFloorDbfs;
+    std::vector<double> noiseFloorDbfs;  // per measured channel (lowest over the patterns)
+    // Per measured channel: peak level over the last 1.5 flash periods (3-15 s), whatever
+    // the content. Below -90 dBFS the channel is silent (e.g. the pair is not embedded).
+    std::vector<double> peakDbfs;
 };
 
 struct ReadingEvent {
@@ -81,7 +90,13 @@ private:
 
     MeasurementConfig cfg_;
     FlashDetector flash_;
-    std::vector<ToneDetector> tones_;
+    std::vector<std::vector<ToneDetector>> tones_;  // [channel][pattern]
+    // Per-frame peak history for the audio-presence meter. The window is 1.5 flash periods
+    // (3..15 s; 5 s until the period is known), so silence between test bursts is never
+    // mistaken for a missing pair.
+    static constexpr int kPeakFrames = 375;  // 15 s
+    std::vector<std::array<double, kPeakFrames>> peaks_;
+    uint64_t peakSlot_ = 0;
     SyncMatcher matcher_;
     std::vector<ReadingFilter> filters_;
 

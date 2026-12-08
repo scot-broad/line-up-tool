@@ -126,6 +126,7 @@ ChannelStatus ReadingFilter::status() const {
     }
 
     // Last burst.
+    s.pattern = lastTone_.pattern;
     s.levelDbfs = lastTone_.levelDbfs;
     s.snrDb = lastTone_.snrDb;
     s.frequencyHz = lastTone_.frequencyHz;

@@ -1,0 +1,20 @@
+# avsyncd configuration: ~/.config/avsync/config.yaml on the Ubuntu Server.
+# avsyncd writes this file with defaults on first start, and rewrites it when the
+# loopback calibration changes (comments are not kept).
+
+device: 0                 # DeckLink device index (avsync_cli probe lists them)
+http_address: 0.0.0.0     # listen on every interface
+http_port: 80
+web_root: /home/broadcasting/avsync/web
+channels: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]   # embedded channels to measure
+tolerance_ms: 20          # green band +/- this (half a frame at 25 fps); amber to twice this
+preview: true             # picture preview in the browser (monitoring only)
+# Generator "Sync-it clip" mode: prefix of the files written by scripts/prepare_clip.sh
+clip: /home/broadcasting/clips/syncit-1080i50/syncit-1080i50-f25-274
+
+calibration:              # set by the Calibrate button (loopback cable); do not edit by hand
+  loopback_correction_ms: 0
+  measured: ""
+  readings: 0
+  sd_ms: 0
+  driver: ""

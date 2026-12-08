@@ -39,6 +39,32 @@ struct DeckLinkCapture::Impl {
     uint64_t sequence = 0;
     int64_t audioCorrection = 0;  // video stream time - audio packet time (callback thread only)
     int mismatchRun = 0;          // callback thread only
+    std::atomic<bool> previewOn{false};
+    mutable std::mutex previewMutex;
+    Preview preview;
+    uint64_t previewCounter = 0;  // callback thread only
+
+    // Nearest-neighbour 3:1 subsample of a 1920x1080 UYVY frame. Called from the capture
+    // callback; skips the frame rather than wait for a reader.
+    void grabPreview(const uint8_t* px, int rowBytes) {
+        if (!previewOn || (previewCounter++ % 5) != 0) return;
+        std::unique_lock<std::mutex> lock(previewMutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        preview.yuv.resize(size_t(Preview::kWidth) * Preview::kHeight * 3);
+        uint8_t* out = preview.yuv.data();
+        for (int y = 0; y < Preview::kHeight; ++y) {
+            const uint8_t* row = px + size_t(y * 3) * rowBytes;
+            for (int x = 0; x < Preview::kWidth; ++x) {
+                const int sx = x * 3;
+                const uint8_t* mp = row + (sx / 2) * 4;  // U Y0 V Y1
+                *out++ = mp[(sx & 1) ? 3 : 1];
+                *out++ = mp[0];
+                *out++ = mp[2];
+            }
+        }
+        ++preview.seq;
+    }
+
     std::atomic<bool> resyncWanted{false};
     std::atomic<int> resyncs{0};
 
@@ -110,6 +136,8 @@ struct DeckLinkCapture::Impl {
                                               int(video->GetHeight()), f.field);
                         if (auto code = engine::framecode::decodeField(px, int(video->GetRowBytes()), 0))
                             f.frameCode = int64_t(*code / 2);
+                        if (video->GetWidth() == 1920 && video->GetHeight() == 1080)
+                            grabPreview(px, int(video->GetRowBytes()));
                     }
                     buf->EndAccess(bmdBufferAccessRead);
                 }
@@ -179,6 +207,15 @@ DeckLinkCapture::~DeckLinkCapture() { stop(); }
 std::string DeckLinkCapture::name() const { return impl_->deviceName; }
 bool DeckLinkCapture::wrongFormat() const { return impl_->wrongFormat; }
 int DeckLinkCapture::timestampResyncs() const { return impl_->resyncs; }
+
+void DeckLinkCapture::enablePreview(bool on) { impl_->previewOn = on; }
+
+bool DeckLinkCapture::latestPreview(Preview& out, uint64_t sinceSeq) const {
+    std::lock_guard<std::mutex> lock(impl_->previewMutex);
+    if (impl_->preview.seq == 0 || impl_->preview.seq <= sinceSeq) return false;
+    out = impl_->preview;
+    return true;
+}
 std::string DeckLinkCapture::detectedFormat() const {
     std::lock_guard<std::mutex> lock(impl_->formatMutex);
     return impl_->detected;

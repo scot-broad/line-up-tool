@@ -19,7 +19,7 @@ find_package(nlohmann_json 3 REQUIRED)
 add_library(avsync_warnings INTERFACE)
 target_compile_options(avsync_warnings INTERFACE -Wall -Wextra -Wpedantic)
 
-# Signal generation and (later) analysis. No vendor SDK dependencies, so it builds
+# Signal generation, analysis and the operator readout. No vendor SDK dependencies, so it builds
 # and is unit-tested anywhere.
 add_library(avsync_engine STATIC
   engine/FieldAnalyser.cpp
@@ -30,7 +30,9 @@ add_library(avsync_engine STATIC
   engine/SyncMatcher.cpp
   engine/TextOverlay.cpp
   engine/ToneDetector.cpp
-  engine/patterns/FlashBeep.cpp)
+  engine/patterns/FlashBeep.cpp
+  engine/patterns/ClipSource.cpp
+  engine/Readout.cpp)
 target_include_directories(avsync_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(avsync_engine PRIVATE avsync_warnings)
 
@@ -62,6 +64,31 @@ target_link_libraries(avsync_cli PRIVATE avsync_engine nlohmann_json::nlohmann_j
 if(AVSYNC_HAVE_DECKLINK)
   target_compile_definitions(avsync_cli PRIVATE AVSYNC_HAVE_DECKLINK)
   target_link_libraries(avsync_cli PRIVATE avsync_decklink)
+endif()
+
+# avsyncd: the service and web interface. Needs the DeckLink backend, cpp-httplib,
+# yaml-cpp and libturbojpeg (apt: libcpp-httplib-dev libyaml-cpp-dev libturbojpeg0-dev).
+if(AVSYNC_HAVE_DECKLINK)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(HTTPLIB QUIET IMPORTED_TARGET cpp-httplib)
+  endif()
+  find_package(yaml-cpp QUIET)
+  find_path(TURBOJPEG_INCLUDE turbojpeg.h)
+  find_library(TURBOJPEG_LIB turbojpeg)
+  if(HTTPLIB_FOUND AND yaml-cpp_FOUND AND TURBOJPEG_INCLUDE AND TURBOJPEG_LIB)
+    add_executable(avsyncd app/avsyncd.cpp app/daemon/Config.cpp app/daemon/Daemon.cpp)
+    target_include_directories(avsyncd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${TURBOJPEG_INCLUDE}")
+    if(TARGET yaml-cpp::yaml-cpp)
+      set(AVSYNC_YAML yaml-cpp::yaml-cpp)
+    else()
+      set(AVSYNC_YAML yaml-cpp)
+    endif()
+    target_link_libraries(avsyncd PRIVATE avsync_decklink nlohmann_json::nlohmann_json PkgConfig::HTTPLIB ${AVSYNC_YAML}
+                          "${TURBOJPEG_LIB}" avsync_warnings)
+  else()
+    message(WARNING "avsyncd not built: needs cpp-httplib, yaml-cpp and libturbojpeg")
+  endif()
 endif()
 
 if(BUILD_TESTS)

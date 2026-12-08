@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <memory>
+#include <random>
 #include <vector>
 
 using namespace avsync::engine;
@@ -251,4 +252,155 @@ TEST_CASE("Round trip: the real FlashBeep generator, through the field analyser,
     REQUIRE(s.channels[0].levelDbfs == Approx(-18.0).margin(0.1));
     REQUIRE(s.channels[0].frequencyHz == Approx(1000.0).margin(1.0));
     REQUIRE(s.channels[0].durationMs == Approx(1871.0 / 48.0).margin(0.2));
+}
+
+namespace {
+
+// A SyncIt-structured signal as found in the real clip (docs/patterns/syncit.md): dark-grey
+// picture with a full white frame every second, and a 720-sample burst of equal 2720 Hz and
+// 5440 Hz sines starting at zero phase on the flash frame's first sample (plus offsetMs).
+Run runSyncIt(double offsetMs, double gainDb, double noiseDbfs, uint64_t frames, uint32_t seed = 7) {
+    MeasurementConfig mc;
+    mc.channels = {1, 2, 3};  // ch3 is left silent (pair not embedded)
+    Measurement m(mc);
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> nd(0.0, 1.0);
+    const double amp = 0.44 * kFullScale * std::pow(10.0, gainDb / 20.0);
+    const double noise = kFullScale * std::pow(10.0, noiseDbfs / 20.0);
+    const double offset = offsetMs * kSampleRate / 1000.0;
+    Run r;
+    auto f = std::make_unique<CapturedFrame>();
+    for (uint64_t i = 0; i < frames; ++i) {
+        *f = CapturedFrame{};
+        f->hasVideo = true;
+        f->videoTime = int64_t(i) * hd1080i50::kSamplesPerFrame;
+        f->videoDuration = hd1080i50::kSamplesPerFrame;
+        const bool flash = i >= 25 && i % 25 == 0;
+        for (auto& fs : f->field) fs = flash ? avsync::hal::FieldStats{254.f, 1.f} : avsync::hal::FieldStats{30.f, 0.f};
+        f->hasAudio = true;
+        f->audioTime = f->videoTime;
+        f->audioFrames = hd1080i50::kSamplesPerFrame;
+        f->channels = kAudioChannels;
+        for (uint32_t k = 0; k < f->audioFrames; ++k) {
+            const int64_t n = f->audioTime + k;
+            // nearest burst start: every 48000 samples from 1 s, shifted by the offset
+            const double start = std::round((double(n) - offset) / kSampleRate) * kSampleRate + offset;
+            const double t = double(n) - start;
+            double v = 0;
+            if (start >= kSampleRate && t >= 0 && t < 720)
+                v = amp * (std::sin(2 * M_PI * 2720 * t / kSampleRate) + std::sin(2 * M_PI * 5440 * t / kSampleRate));
+            for (int c = 0; c < 2; ++c)
+                f->audio[size_t(k) * kAudioChannels + c] = int32_t(std::lround(v + (noiseDbfs > -300 ? noise * nd(rng) : 0)));
+        }
+        m.feed(*f);
+        for (auto& e : m.takeEvents()) r.events.push_back(std::move(e));
+    }
+    r.status = m.status();
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("SyncIt: known offsets are measured to within 0.05 ms") {
+    const double offset = GENERATE(0.0, 20.0, -20.0, 3.3, -100.0, 400.0);
+    auto r = runSyncIt(offset, 0, -400, 750);
+    auto v = r.readings(1);
+    REQUIRE(v.size() >= 20);
+    for (double x : v) REQUIRE(x == Approx(offset).margin(0.05));
+    REQUIRE(r.ch(1).state == ChannelState::Locked);
+    REQUIRE(r.ch(1).pattern == "SyncIt");
+    REQUIRE(r.ch(1).frequencyHz == Approx(2720).margin(30));
+    REQUIRE(r.ch(1).durationMs == Approx(15.0).margin(0.3));
+    REQUIRE(r.ch(1).polarity == 1);
+}
+
+TEST_CASE("SyncIt: gain and noise do not move the reading") {
+    auto r = runSyncIt(10.0, -20.0, -70.0, 750);
+    auto v = r.readings(2);
+    REQUIRE(v.size() >= 20);
+    for (double x : v) REQUIRE(x == Approx(10.0).margin(0.1));
+}
+
+TEST_CASE("A silent channel reports no tone and a silent peak level") {
+    auto r = runSyncIt(0.0, 0, -400, 300);
+    REQUIRE(r.readings(3).empty());
+    REQUIRE(r.ch(3).state == ChannelState::NoTone);
+    REQUIRE(r.status.peakDbfs.size() == 3);
+    REQUIRE(r.status.peakDbfs[2] < -90.0);
+    REQUIRE(r.status.peakDbfs[0] > -10.0);
+}
+
+TEST_CASE("A channel with only test bursts 2 s apart is never reported silent") {
+    SimConfig c;  // FlashBeep, 2 s period, bursts on channels 1 and 2
+    SimCapture sim(c);
+    MeasurementConfig mc;
+    Measurement m(mc);
+    auto f = std::make_unique<CapturedFrame>();
+    for (uint64_t i = 0; i < 1000; ++i) {
+        sim.frame(i, *f);
+        m.feed(*f);
+        if (i >= 60) {  // after the first burst
+            const auto s = m.status();
+            REQUIRE(s.peakDbfs[0] > -30.0);
+        }
+    }
+}
+
+TEST_CASE("FlashBeep readings are labelled FlashBeep") {
+    SimConfig c;
+    auto r = runSim(c, k30s);
+    REQUIRE(r.ch(1).pattern == "FlashBeep");
+}
+
+#include "engine/Readout.h"
+
+TEST_CASE("Readout: a stripped pair is greyed out, the others read, and nothing waits for it") {
+    // SyncIt on channels 1-2 only; channels 3-16 measured but silent (pairs 2-8 not embedded).
+    MeasurementConfig mc;
+    for (int c = 1; c <= 16; ++c) mc.channels.push_back(c);
+    Measurement m(mc);
+    auto f = std::make_unique<CapturedFrame>();
+    for (uint64_t i = 0; i < 400; ++i) {
+        *f = CapturedFrame{};
+        f->hasVideo = true;
+        f->videoTime = int64_t(i) * hd1080i50::kSamplesPerFrame;
+        f->videoDuration = hd1080i50::kSamplesPerFrame;
+        const bool flash = i >= 25 && i % 25 == 0;
+        for (auto& fs : f->field) fs = flash ? avsync::hal::FieldStats{254.f, 1.f} : avsync::hal::FieldStats{30.f, 0.f};
+        f->hasAudio = true;
+        f->audioTime = f->videoTime;
+        f->audioFrames = hd1080i50::kSamplesPerFrame;
+        f->channels = kAudioChannels;
+        for (uint32_t k = 0; k < f->audioFrames; ++k) {
+            const int64_t n = f->audioTime + k;
+            const int64_t t = n % kSampleRate;
+            double v = 0;
+            if (n >= kSampleRate && t < 720)
+                v = 0.44 * kFullScale * (std::sin(2 * M_PI * 2720 * t / kSampleRate) + std::sin(2 * M_PI * 5440 * t / kSampleRate));
+            f->audio[size_t(k) * kAudioChannels + 0] = f->audio[size_t(k) * kAudioChannels + 1] = int32_t(std::lround(v));
+        }
+        m.feed(*f);
+    }
+    ReadoutConfig rc;
+    rc.loopbackCorrectionMs = -0.5;
+    auto r = makeReadout(m.status(), mc.channels, rc);
+    REQUIRE(r.headline == "MEASURING");
+    REQUIRE(r.pattern == "SyncIt");
+    REQUIRE(r.pairs.size() == 8);
+    REQUIRE(r.pairs[0].state == PairState::Locked);
+    REQUIRE(*r.pairs[0].valueMs == Approx(-0.5).margin(0.05));
+    REQUIRE(r.pairs[0].inTolerance);
+    for (int p = 1; p < 8; ++p) REQUIRE(r.pairs[size_t(p)].state == PairState::Absent);
+    REQUIRE(r.pairsPresent == 1);
+    REQUIRE(r.pairsLocked == 1);
+}
+
+TEST_CASE("Readout: no signal and wrong format give guidance and no values") {
+    MeasurementStatus s;
+    s.state = GlobalState::WrongFormat;
+    auto r = makeReadout(s, {1, 2}, {}, "1080p25");
+    REQUIRE(r.headline == "WRONG FORMAT");
+    REQUIRE(r.guidance.find("1080p25") != std::string::npos);
+    REQUIRE_FALSE(r.pairs[0].valueMs);
+    REQUIRE(r.pairs[1].state == PairState::NotMeasured);
 }

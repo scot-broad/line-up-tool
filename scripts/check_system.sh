@@ -91,9 +91,12 @@ section "Build tools"
 for t in g++ cmake git pkg-config; do
     if command -v "$t" >/dev/null; then pass "$t: $("$t" --version 2>&1 | head -1)"; else fail "$t missing"; fi
 done
-for p in libyaml-cpp-dev libcpp-httplib-dev nlohmann-json3-dev catch2; do
+for p in libyaml-cpp-dev libcpp-httplib-dev libturbojpeg0-dev nlohmann-json3-dev catch2; do
     v=$(dpkg-query -W -f='${Version}' "$p" 2>/dev/null)
     if [ -n "$v" ]; then pass "$p $v"; else fail "$p missing"; fi
+done
+for t in ffmpeg; do
+    if command -v "$t" >/dev/null; then pass "$t (optional: test clips)"; else echo "  [info] $t not installed (optional: needed only to prepare test clips)"; fi
 done
 
 section "Summary"

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
+#include <utility>
 
 namespace avsync::engine {
 namespace {
@@ -13,19 +15,8 @@ constexpr int kTaps = 193;
 constexpr int kDelay = (kTaps - 1) / 2;  // 96 samples
 constexpr int kDecim = 4;
 constexpr double kCutoffHz = 300.0;
-constexpr int kLoPeriod = 48;  // 1 kHz at 48 kHz
-constexpr double kOmega = 2.0 * M_PI / kLoPeriod;
 
-struct Lo {
-    double c[kLoPeriod], s[kLoPeriod];
-    Lo() {
-        for (int i = 0; i < kLoPeriod; ++i) {
-            c[i] = std::cos(kOmega * i);
-            s[i] = std::sin(kOmega * i);
-        }
-    }
-};
-const Lo kLo;
+int64_t gcd(int64_t a, int64_t b) { return b == 0 ? a : gcd(b, a % b); }
 
 int64_t posMod(int64_t a, int64_t m) {
     int64_t r = a % m;
@@ -53,7 +44,21 @@ double dbfs(double amplitude) { return amplitude > 0 ? 20.0 * std::log10(amplitu
 
 ToneDetector::ToneDetector() : ToneDetector(Params{}) {}
 
-ToneDetector::ToneDetector(Params p) : p_(p), taps_(designLowPass()) {}
+ToneDetector::ToneDetector(Params p) : p_(std::move(p)), taps_(designLowPass()) {
+    const int64_t f = std::llround(p_.frequencyHz);
+    if (f <= 0 || f >= kSampleRate / 2) throw std::invalid_argument("tone frequency out of range");
+    p_.frequencyHz = double(f);
+    // f whole Hz => the oscillator repeats exactly every kSampleRate / gcd(f, kSampleRate) samples.
+    const int64_t period = kSampleRate / gcd(f, kSampleRate);
+    omega_ = 2.0 * M_PI * double(f) / kSampleRate;
+    loC_.resize(size_t(period));
+    loS_.resize(size_t(period));
+    for (int64_t i = 0; i < period; ++i) {
+        const double ph = 2.0 * M_PI * double((f * i) % kSampleRate) / kSampleRate;
+        loC_[size_t(i)] = std::cos(ph);
+        loS_[size_t(i)] = std::sin(ph);
+    }
+}
 
 void ToneDetector::reset() {
     started_ = false;
@@ -86,10 +91,10 @@ void ToneDetector::process(int64_t firstSample, const int32_t* interleaved, uint
         if (posMod(n, kDecim) == 0) block = 0;
         block += x * x;
 
-        const int lo = int(posMod(n, kLoPeriod));
+        const size_t lo = size_t(posMod(n, int64_t(loC_.size())));
         const int h = int(posMod(n, kHist));
-        histI_[h] = x * kLo.c[lo];
-        histQ_[h] = -x * kLo.s[lo];
+        histI_[h] = x * loC_[lo];
+        histQ_[h] = -x * loS_[lo];
         ++filled_;
 
         if (posMod(n, kDecim) == kDecim - 1 && filled_ >= kTaps) {
@@ -148,6 +153,7 @@ void ToneDetector::pushDecimated(int64_t t, double i, double q) {
 
 void ToneDetector::analyseBurst(int64_t endSlot) {
     ToneEvent e;
+    e.pattern = p_.name;
     const int64_t a = std::max<int64_t>({burstStartSlot_ - 64, slotCount_ - kSlots + 1, 0});
     const int64_t b = endSlot;
     auto slot = [&](int64_t k) -> const Slot& { return slots_[k % kSlots]; };
@@ -203,10 +209,10 @@ void ToneDetector::analyseBurst(int64_t endSlot) {
         prev = &sl;
         if (!mid || std::fabs(double(sl.t) - e.midpoint) < std::fabs(double(mid->t) - e.midpoint)) mid = &sl;
     }
-    e.frequencyHz = pairs ? 1000.0 + (dphi / pairs) * kSampleRate / (2.0 * M_PI * kDecim) : 0.0;
+    e.frequencyHz = pairs ? p_.frequencyHz + (dphi / pairs) * kSampleRate / (2.0 * M_PI * kDecim) : 0.0;
     if (mid) {
         const double measured = std::atan2(mid->q, mid->i);
-        const double expected = -kOmega * e.onset - M_PI / 2;
+        const double expected = -omega_ * e.onset - M_PI / 2;
         e.polarity = std::cos(measured - expected) >= 0 ? +1 : -1;
     }
 
@@ -227,11 +233,11 @@ void ToneDetector::analyseBurst(int64_t endSlot) {
     } else if (e.snrDb < p_.minSnrDb) {
         std::snprintf(buf, sizeof buf, "only %.1f dB above noise", e.snrDb);
         e.reason = buf;
-    } else if (std::fabs(e.frequencyHz - 1000.0) > 1000.0 * p_.frequencyTolerance) {
-        std::snprintf(buf, sizeof buf, "frequency %.0f Hz, not 1 kHz", e.frequencyHz);
+    } else if (std::fabs(e.frequencyHz - p_.frequencyHz) > p_.frequencyHz * p_.frequencyTolerance) {
+        std::snprintf(buf, sizeof buf, "frequency %.0f Hz, not %.0f Hz", e.frequencyHz, p_.frequencyHz);
         e.reason = buf;
     } else if (std::fabs(durMs - p_.nominalDurationMs) > p_.nominalDurationMs * p_.durationTolerance) {
-        std::snprintf(buf, sizeof buf, "duration %.1f ms, not 40 ms", durMs);
+        std::snprintf(buf, sizeof buf, "duration %.1f ms, not %.0f ms", durMs, p_.nominalDurationMs);
         e.reason = buf;
     } else if (e.inbandFraction < p_.minInbandFraction) {
         std::snprintf(buf, sizeof buf, "only %.0f%% of power in band", 100.0 * e.inbandFraction);

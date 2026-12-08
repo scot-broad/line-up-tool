@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A/V Sync</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>A/V Sync</h1>
+    <span class="device" id="device">—</span>
+  </div>
+  <dl class="facts">
+    <div><dt>Input</dt><dd id="f-input">—</dd></div>
+    <div><dt>Pattern</dt><dd id="f-pattern">—</dd></div>
+    <div><dt>Period</dt><dd id="f-period">—</dd></div>
+    <div><dt>Calibration</dt><dd id="f-cal">—</dd></div>
+  </dl>
+</header>
+
+<section class="banner" id="banner" data-level="idle">
+  <div class="headline" id="headline">CONNECTING</div>
+  <p class="guidance" id="guidance">Waiting for the measurement service.</p>
+</section>
+
+<main class="layout">
+  <section class="panel pairs" aria-label="A/V offset per audio pair">
+    <div class="pairs-head">
+      <h2>Offset per audio pair</h2>
+      <div class="legend">
+        <span><i class="sw ok"></i>within ±<span id="tol">20</span> ms</span>
+        <span><i class="sw warn"></i>within ±<span id="tol2">40</span> ms</span>
+        <span><i class="sw bad"></i>beyond</span>
+        <span><i class="sw off"></i>no audio</span>
+      </div>
+    </div>
+    <div class="axis" aria-hidden="true">
+      <div class="label-col"></div>
+      <div class="scale" id="scale">
+        <span class="dir early">audio early</span>
+        <span class="dir late">audio late</span>
+      </div>
+      <div class="value-col"></div>
+    </div>
+    <ol class="rows" id="rows"></ol>
+    <p class="note">Positive = audio late (behind the picture). One frame = 40 ms. Values include the loopback calibration.</p>
+  </section>
+
+  <aside class="side">
+    <section class="panel preview">
+      <div class="panel-head">
+        <h2>Picture</h2>
+        <label class="toggle"><input type="checkbox" id="preview-on" checked> Show</label>
+      </div>
+      <div class="frame" id="frame">
+        <img id="preview" alt="Input picture preview">
+        <span class="frame-msg" id="frame-msg">No picture</span>
+      </div>
+      <p class="hint">Monitoring only: about 10 frames a second, not frame-accurate. It does not affect the measurement.</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Generator (SDI output)</h2><span class="tag" id="gen-state">off</span></div>
+      <div class="gen">
+        <div class="seg" role="radiogroup" aria-label="Generator mode">
+          <button data-mode="off" class="on">Off</button>
+          <button data-mode="flashbeep">FlashBeep</button>
+          <button data-mode="clip" id="gen-clip">Sync-it clip</button>
+        </div>
+        <label class="field">Audio offset
+          <span class="input-unit"><input type="number" id="gen-offset" value="0" step="1" min="-500" max="500"> ms</span>
+        </label>
+      </div>
+      <p class="hint" id="gen-hint">Plays a test signal on the card's SDI output, e.g. to feed a chain or for the loopback calibration.</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Loopback calibration</h2></div>
+      <dl class="kv">
+        <div><dt>Correction</dt><dd id="cal-value">none</dd></div>
+        <div><dt>Measured</dt><dd id="cal-date">never</dd></div>
+      </dl>
+      <div class="progress" id="cal-progress" hidden><div></div></div>
+      <p class="hint" id="cal-msg">Removes this card's own delay. Connect a short SDI cable from the card's output to its input, then press Calibrate (about 30 s).</p>
+      <div class="buttons">
+        <button id="cal-run" class="primary">Calibrate</button>
+        <button id="cal-clear">Clear</button>
+      </div>
+    </section>
+
+    <details class="panel help">
+      <summary><h2>How to measure</h2></summary>
+      <ol>
+        <li>Feed the chain under test with the <b>Sync-it 1080i50</b> clip (e.g. from the HyperDeck), or set the generator here to FlashBeep and route the card's output into the chain.</li>
+        <li>Connect the end of the chain to the card's <b>SDI input</b>. The input must be 1080i 50.</li>
+        <li>Wait for <b>LOCKED</b> on each pair, about 3 flashes (3–6 s).</li>
+        <li>Read the offset: positive means the audio is late. Within the green band is within half a frame.</li>
+        <li>Grey pairs carry no audio, e.g. pairs the embedder does not carry. They are not waited for.</li>
+        <li><b>SPLIT</b> means the two channels of a pair differ by more than 1 ms; both values are shown.</li>
+      </ol>
+    </details>
+
+    <section class="panel diag">
+      <div class="panel-head"><h2>Diagnostics</h2><button id="reset" class="small">Restart measurement</button></div>
+      <dl class="kv small" id="diag"></dl>
+    </section>
+  </aside>
+</main>
+
+<template id="row-tpl">
+  <li class="row">
+    <div class="label-col">
+      <span class="pair-name"></span>
+      <span class="pair-ch"></span>
+    </div>
+    <div class="bar">
+      <div class="band"></div>
+      <div class="ticks"></div>
+      <div class="zero"></div>
+      <div class="fill"></div>
+      <div class="marker"></div>
+    </div>
+    <div class="value-col">
+      <span class="value"></span>
+      <span class="sub"></span>
+    </div>
+  </li>
+</template>
+
+<script src="app.js"></script>
+</body>
+</html>

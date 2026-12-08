@@ -3,7 +3,9 @@
 #include "engine/Timebase.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace avsync::engine {
@@ -22,7 +24,14 @@ Measurement::Measurement(MeasurementConfig cfg) : cfg_(std::move(cfg)) {
     if (cfg_.channels.empty()) throw std::invalid_argument("no channels to measure");
     for (int c : cfg_.channels)
         if (c < 1 || c > kAudioChannels) throw std::invalid_argument("channels must be 1-16");
-    tones_.assign(cfg_.channels.size(), ToneDetector(cfg_.tone));
+    if (cfg_.patterns.empty()) throw std::invalid_argument("no patterns to detect");
+    tones_.clear();
+    for (size_t i = 0; i < cfg_.channels.size(); ++i) {
+        tones_.emplace_back();
+        for (const auto& p : cfg_.patterns) tones_.back().emplace_back(p);
+    }
+    peaks_.assign(cfg_.channels.size(), {});
+    for (auto& w : peaks_) w.fill(0.0);
     matcher_.setChannelCount(int(cfg_.channels.size()));
     for (int c : cfg_.channels) filters_.emplace_back(c, cfg_.filter);
 }
@@ -39,7 +48,8 @@ void Measurement::reset() {
 
 void Measurement::resetDetection() {
     flash_.reset();
-    for (auto& t : tones_) t.reset();
+    for (auto& ch : tones_)
+        for (auto& t : ch) t.reset();
     matcher_.reset();
     for (auto& f : filters_) f.reset();
     haveLast_ = false;
@@ -112,11 +122,22 @@ void Measurement::feed(const hal::CapturedFrame& f) {
         for (size_t i = 0; i < tones_.size(); ++i) {
             const int ch = cfg_.channels[i] - 1;
             if (ch >= f.channels) continue;
-            tones_[i].process(f.audioTime, f.audio.data(), f.audioFrames, f.channels, ch);
-            for (const auto& e : tones_[i].events()) matcher_.addTone(int(i), e);
-            tones_[i].events().clear();
-            settled[i] = tones_[i].settledBefore();
+            double settledCh = now_;
+            for (auto& t : tones_[i]) {
+                t.process(f.audioTime, f.audio.data(), f.audioFrames, f.channels, ch);
+                for (const auto& e : t.events()) matcher_.addTone(int(i), e);
+                t.events().clear();
+                settledCh = std::min(settledCh, t.settledBefore());
+            }
+            settled[i] = settledCh;
+            int32_t pk = 0;
+            for (uint32_t k = 0; k < f.audioFrames; ++k) {
+                const int32_t v = f.audio[size_t(k) * f.channels + ch];
+                pk = std::max(pk, v == INT32_MIN ? INT32_MAX : std::abs(v));
+            }
+            peaks_[i][peakSlot_ % kPeakFrames] = double(pk);
         }
+        ++peakSlot_;
     }
 
     // Pair and filter
@@ -185,7 +206,22 @@ MeasurementStatus Measurement::status() const {
             s.channels.back().state = ChannelState::Acquiring;
         }
     }
-    for (const auto& t : tones_) s.noiseFloorDbfs.push_back(t.noiseFloorDbfs());
+    const double frame = double(hd1080i50::kSamplesPerFrame);
+    const double windowFrames = periodKnown_ ? std::clamp(1.5 * period_ / frame, 75.0, double(kPeakFrames)) : 125.0;
+    const uint64_t window = uint64_t(windowFrames);
+    for (size_t i = 0; i < tones_.size(); ++i) {
+        double nf = 0;
+        bool first = true;
+        for (const auto& t : tones_[i]) {
+            nf = first ? t.noiseFloorDbfs() : std::min(nf, t.noiseFloorDbfs());
+            first = false;
+        }
+        s.noiseFloorDbfs.push_back(nf);
+        double pk = 0;
+        for (int k = 1; k <= int(std::min<uint64_t>(window, peakSlot_)); ++k)
+            pk = std::max(pk, peaks_[i][(peakSlot_ - uint64_t(k)) % kPeakFrames]);
+        s.peakDbfs.push_back(pk > 0 ? 20.0 * std::log10(pk / kFullScale) : -400.0);
+    }
     return s;
 }
 

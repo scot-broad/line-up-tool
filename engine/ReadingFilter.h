@@ -47,6 +47,7 @@ struct ChannelStatus {
     std::optional<double> driftMsPerMin;
     bool driftExceeded = false;
     // Last burst
+    std::string pattern;  // which pattern's burst gave the last reading (FlashBeep, SyncIt)
     double levelDbfs = 0, snrDb = 0, frequencyHz = 0, durationMs = 0;
     int polarity = 0;
     double confidence = 0;  // 0..1
