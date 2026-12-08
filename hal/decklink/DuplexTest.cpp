@@ -362,7 +362,10 @@ void evaluate(DuplexTestResult& r) {
             " discontinuities, sizes " + std::to_string(r.minPacketSamples) + "-" + std::to_string(r.maxPacketSamples));
     add("Audio packet time locked to video stream time", r.avOffsetValid && r.avOffsetMinSamples == r.avOffsetMaxSamples,
         r.avOffsetValid ? "offset " + std::to_string(r.avOffsetMinSamples) + " to " + std::to_string(r.avOffsetMaxSamples) +
-                              " samples"
+                              " samples" +
+                              (r.avOffsetMinSamples != 0 ? " (non-zero: driver start-up timestamp offset; "
+                                                           "measure/selftest anchor audio to video time)"
+                                                         : "")
                         : "not measured");
     bool levelsOk = !r.levels.empty();
     double worst = 0;

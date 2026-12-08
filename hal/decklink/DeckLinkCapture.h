@@ -5,6 +5,12 @@
 // single-producer single-consumer lock-free ring. If the ring is full the frame is
 // discarded and the next delivered frame carries dropped = true, which makes the
 // engine reset rather than measure across the gap.
+//
+// Start-up timestamp check: on the first capture after the Desktop Video helper starts,
+// the driver sometimes stamps audio packets with a random offset from the video stream
+// time, and in that state the audio can also slip when the input signal is interrupted
+// (see docs/loopback-baseline.md). If packet time and video time disagree on 3
+// consecutive frames, next() restarts the input streams (at most 8 times per start()).
 #pragma once
 
 #include "hal/ICaptureDevice.h"
@@ -24,6 +30,9 @@ public:
     bool wrongFormat() const override;
     std::string detectedFormat() const override;
     std::string name() const override;
+
+    // How many times the input streams were restarted to clear bad audio timestamps.
+    int timestampResyncs() const;
 
 private:
     struct Impl;

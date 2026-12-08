@@ -3,6 +3,7 @@
 #include "hal/decklink/DeckLinkCapture.h"
 
 #include "engine/FieldAnalyser.h"
+#include "engine/FrameCode.h"
 #include "hal/decklink/Com.h"
 
 #include <atomic>
@@ -20,6 +21,8 @@ constexpr BMDPixelFormat kPixelFormat = bmdFormat8BitYUV;
 constexpr int kSampleRate = 48000;
 constexpr int kChannels = 16;
 constexpr size_t kRingSize = 64;  // 2.56 s of frames
+constexpr int kMismatchFrames = 3;  // consecutive packet/video time mismatches before a resync
+constexpr int kMaxResyncs = 8;
 
 }  // namespace
 
@@ -34,6 +37,39 @@ struct DeckLinkCapture::Impl {
     std::atomic<size_t> head{0}, tail{0};
     std::atomic<bool> pendingDrop{false};
     uint64_t sequence = 0;
+    int64_t audioCorrection = 0;  // video stream time - audio packet time (callback thread only)
+    int mismatchRun = 0;          // callback thread only
+    std::atomic<bool> resyncWanted{false};
+    std::atomic<int> resyncs{0};
+
+    bool enableAndStart() {
+        if (input->EnableVideoInput(kMode, kPixelFormat, bmdVideoInputEnableFormatDetection) != S_OK) return false;
+        if (input->EnableAudioInput(bmdAudioSampleRate48kHz, bmdAudioSampleType32bitInteger, kChannels) != S_OK) {
+            input->DisableVideoInput();
+            return false;
+        }
+        if (input->StartStreams() != S_OK) {
+            input->DisableAudioInput();
+            input->DisableVideoInput();
+            return false;
+        }
+        return true;
+    }
+
+    // Called from next() (the consumer thread), never from the callback.
+    void resync() {
+        input->StopStreams();  // no callbacks run after this returns
+        input->DisableAudioInput();
+        input->DisableVideoInput();
+        head.store(0);
+        tail.store(0);
+        mismatchRun = 0;
+        audioCorrection = 0;
+        pendingDrop = true;  // the engine must not measure across the restart
+        resyncWanted = false;
+        ++resyncs;
+        enableAndStart();
+    }
 
     std::atomic<bool> wrongFormat{false};
     mutable std::mutex formatMutex;
@@ -59,14 +95,22 @@ struct DeckLinkCapture::Impl {
             f.videoDuration = d;
             f.noInput = (video->GetFlags() & bmdFrameHasNoInputSource) != 0;
             f.field[0] = f.field[1] = FieldStats{};
+            f.frameCode = -1;
+            f.hwTimeNs = 0;
+            BMDTimeValue hw = 0, hwd = 0;
+            if (video->GetHardwareReferenceTimestamp(1000000000, &hw, &hwd) == S_OK) f.hwTimeNs = hw;
             if (!f.noInput) {
                 Com<IDeckLinkVideoBuffer> buf;
                 if (video->QueryInterface(IID_IDeckLinkVideoBuffer, buf.putVoid()) == S_OK &&
                     buf->StartAccess(bmdBufferAccessRead) == S_OK) {
                     void* bytes = nullptr;
-                    if (buf->GetBytes(&bytes) == S_OK && bytes)
-                        engine::analyseFields(static_cast<const uint8_t*>(bytes), int(video->GetRowBytes()),
-                                              int(video->GetWidth()), int(video->GetHeight()), f.field);
+                    if (buf->GetBytes(&bytes) == S_OK && bytes) {
+                        const auto* px = static_cast<const uint8_t*>(bytes);
+                        engine::analyseFields(px, int(video->GetRowBytes()), int(video->GetWidth()),
+                                              int(video->GetHeight()), f.field);
+                        if (auto code = engine::framecode::decodeField(px, int(video->GetRowBytes()), 0))
+                            f.frameCode = int64_t(*code / 2);
+                    }
                     buf->EndAccess(bmdBufferAccessRead);
                 }
             }
@@ -77,8 +121,22 @@ struct DeckLinkCapture::Impl {
             const long n = audio->GetSampleFrameCount();
             if (audio->GetPacketTime(&pt, kSampleRate) == S_OK && audio->GetBytes(&bytes) == S_OK && bytes && n > 0 &&
                 n <= CapturedFrame::kMaxSamples) {
+                // The packet delivered with a frame holds that frame's audio, but on the first
+                // capture after the driver helper starts, GetPacketTime is sometimes offset from
+                // the video stream time by a random amount (seen: +189, -291, -1251, -1731
+                // samples) for the whole session. Use the video time as the audio time, and
+                // carry the last known correction across a frame that has no video.
+                if (video) {
+                    audioCorrection = f.videoTime - pt;
+                    if (pt != f.videoTime && !f.noInput) {
+                        if (++mismatchRun >= kMismatchFrames) resyncWanted = true;
+                    } else {
+                        mismatchRun = 0;
+                    }
+                }
                 f.hasAudio = true;
-                f.audioTime = pt;
+                f.audioPacketTime = pt;
+                f.audioTime = pt + audioCorrection;
                 f.audioFrames = uint32_t(n);
                 f.channels = kChannels;
                 std::memcpy(f.audio.data(), bytes, size_t(n) * kChannels * sizeof(int32_t));
@@ -120,6 +178,7 @@ DeckLinkCapture::~DeckLinkCapture() { stop(); }
 
 std::string DeckLinkCapture::name() const { return impl_->deviceName; }
 bool DeckLinkCapture::wrongFormat() const { return impl_->wrongFormat; }
+int DeckLinkCapture::timestampResyncs() const { return impl_->resyncs; }
 std::string DeckLinkCapture::detectedFormat() const {
     std::lock_guard<std::mutex> lock(impl_->formatMutex);
     return impl_->detected;
@@ -144,19 +203,10 @@ bool DeckLinkCapture::start(std::string& error) {
         return false;
     }
     d.input->SetCallback(&d.callback);
-    if (d.input->EnableVideoInput(kMode, kPixelFormat, bmdVideoInputEnableFormatDetection) != S_OK) {
-        error = "EnableVideoInput failed (is another application capturing?)";
-        return false;
-    }
-    if (d.input->EnableAudioInput(bmdAudioSampleRate48kHz, bmdAudioSampleType32bitInteger, kChannels) != S_OK) {
-        d.input->DisableVideoInput();
-        error = "EnableAudioInput failed";
-        return false;
-    }
-    if (d.input->StartStreams() != S_OK) {
-        d.input->DisableAudioInput();
-        d.input->DisableVideoInput();
-        error = "StartStreams failed";
+    d.resyncs = 0;
+    d.resyncWanted = false;
+    if (!d.enableAndStart()) {
+        error = "could not start capture (is another application capturing?)";
         return false;
     }
     return true;
@@ -176,6 +226,7 @@ void DeckLinkCapture::stop() {
 bool DeckLinkCapture::next(CapturedFrame& out, int timeoutMs) {
     Impl& d = *impl_;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    if (d.resyncWanted && d.input && d.resyncs < kMaxResyncs) d.resync();
     for (;;) {
         const size_t t = d.tail.load(std::memory_order_relaxed);
         if (d.head.load(std::memory_order_acquire) != t) {

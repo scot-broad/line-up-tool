@@ -427,6 +427,9 @@ int cmdMeasure(const std::vector<std::string>& args) {
         }
     }
     cap.stop();
+    if (cap.timestampResyncs())
+        std::printf("Note: input restarted %d time(s) to clear bad driver audio timestamps (see docs/loopback-baseline.md).\n",
+                    cap.timestampResyncs());
 
     auto s = m->status();
     std::printf("\nSummary: %s; %llu flashes, %llu malformed, %llu discontinuities, %llu resets\n",
@@ -571,6 +574,9 @@ int cmdSelftest(const std::vector<std::string>& args) {
         results.push_back(std::move(r));
     }
     cap.stop();
+    if (cap.timestampResyncs())
+        std::printf("Note: input restarted %d time(s) to clear bad driver audio timestamps (see docs/loopback-baseline.md).\n",
+                    cap.timestampResyncs());
 
     // Baseline: the 0 ms run (or the first run, corrected by its offset).
     const OffsetResult* base = &results.front();
@@ -707,6 +713,140 @@ int cmdDuplexTest(const std::vector<std::string>& args) {
 }
 #endif
 
+// Diagnostic: run a sequence of capture/playback start/stop steps and measure the
+// raw loopback reading after each M step, with timing diagnostics. Steps (space or
+// comma separated): C start capture, c stop capture, P start playback, p stop
+// playback, M measure, W<ms> wait, O<ms> set the audio offset for the next P.
+int cmdLoopbackStudy(const std::vector<std::string>& args) {
+    std::string steps = "C P M";
+    int device = 0, wanted = 5;
+    double timeout = 30;
+    std::vector<int> channels{1};
+    try {
+        for (size_t i = 0; i < args.size(); ++i) {
+            const std::string& a = args[i];
+            auto value = [&]() -> const std::string& {
+                if (i + 1 >= args.size()) throw std::invalid_argument(a + " needs a value");
+                return args[++i];
+            };
+            if (a == "--steps") steps = value();
+            else if (a == "--readings") wanted = std::stoi(value());
+            else if (a == "--channels") channels = parseChannels(value());
+            else if (a == "--timeout") timeout = std::stod(value());
+            else if (a == "--device") device = std::stoi(value());
+            else throw std::invalid_argument("unknown option '" + a + "'");
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "loopback-study: %s\n", e.what());
+        return kExitUsage;
+    }
+    for (char& ch : steps)
+        if (ch == ',') ch = ' ';
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+
+    avsync::engine::FlashBeepConfig gc;
+    gc.burstChannels = channels;
+    std::unique_ptr<avsync::engine::FlashBeep> pattern;
+    MeasurementConfig mc;
+    mc.channels = channels;
+    Measurement m(mc);
+    std::unique_ptr<avsync::hal::decklink::DeckLinkCapture> cap;
+    std::unique_ptr<avsync::hal::decklink::DeckLinkPlayback> play;
+    auto frame = std::make_unique<avsync::hal::CapturedFrame>();
+    const auto tStart = std::chrono::steady_clock::now();
+    auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count(); };
+    std::string error;
+    int bad = 0;
+
+    std::stringstream ss(steps);
+    std::string step;
+    while (ss >> step && !gInterrupted) {
+        std::printf("[%7.2f] %s", now(), step.c_str());
+        std::fflush(stdout);
+        if (step == "C") {
+            cap = std::make_unique<avsync::hal::decklink::DeckLinkCapture>(device);
+            if (!cap->start(error)) { std::printf(" FAILED: %s\n", error.c_str()); return kExitNoDevice; }
+        } else if (step == "c") {
+            cap.reset();
+        } else if (step == "P") {
+            play.reset();
+            pattern = std::make_unique<avsync::engine::FlashBeep>(gc);
+            play = std::make_unique<avsync::hal::decklink::DeckLinkPlayback>(device);
+            if (!play->start(*pattern, error)) { std::printf(" FAILED: %s\n", error.c_str()); return kExitNoDevice; }
+        } else if (step == "p") {
+            play.reset();
+        } else if (step[0] == 'O') {
+            gc.offsetMs = std::stod(step.substr(1));
+        } else if (step[0] == 'W') {
+            const int ms = std::stoi(step.substr(1));
+            const double until = now() + ms / 1000.0;
+            while (now() < until) {
+                if (cap) cap->next(*frame, 50);
+                else std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        } else if (step == "M") {
+            if (!cap) { std::printf(" (no capture)\n"); continue; }
+            const double t0 = now();
+            while (now() - t0 < 0.5) pump(*cap, m, *frame);
+            m.reset();
+            m.takeEvents();
+            std::map<int, std::vector<double>> readings;
+            bool locked = false, done = false;
+            double avSum = 0, avMin = 1e18, avMax = -1e18, latSum = 0, latMin = 1e18, latMax = -1e18;
+            long avN = 0, latN = 0, oddPackets = 0;
+            while (!done && !gInterrupted && now() - t0 < timeout) {
+                if (!cap->next(*frame, 200)) { m.noFrame(cap->wrongFormat()); continue; }
+                m.feed(*frame);
+                const auto& f = *frame;
+                if (f.hasVideo && f.hasAudio) {
+                    const double d = double(f.audioPacketTime - f.videoTime);
+                    avSum += d; avMin = std::min(avMin, d); avMax = std::max(avMax, d); ++avN;
+                    if (f.audioFrames != 1920) ++oddPackets;
+                }
+                if (play && f.frameCode >= 0 && f.hwTimeNs) {
+                    const auto ps = play->stats();
+                    if (ps.lastCompletedFrame >= 0) {
+                        const double outNs = double(ps.lastCompletedHwNs) + double(f.frameCode - ps.lastCompletedFrame) * 40e6;
+                        const double lat = (double(f.hwTimeNs) - outNs) / 1e6;
+                        latSum += lat; latMin = std::min(latMin, lat); latMax = std::max(latMax, lat); ++latN;
+                    }
+                }
+                auto events = m.takeEvents();
+                const auto st = m.status();
+                bool all = st.state == GlobalState::Measuring;
+                for (const auto& c : st.channels) all = all && c.state == ChannelState::Locked;
+                if (all && !locked) { locked = true; continue; }
+                if (!locked) continue;
+                for (const auto& e : events)
+                    if (e.outcome.kind == avsync::engine::ChannelOutcome::Kind::Reading)
+                        readings[e.channel].push_back(e.outcome.rawMs);
+                done = true;
+                for (int c : channels) done = done && int(readings[c].size()) >= wanted;
+            }
+            if (!done) { std::printf(" NO READING (locked=%d)", locked); ++bad; }
+            double lo = 1e9, hi = -1e9;
+            for (int c : channels)
+                if (!readings[c].empty()) {
+                    lo = std::min(lo, mean(readings[c]) - gc.offsetMs);
+                    hi = std::max(hi, mean(readings[c]) - gc.offsetMs);
+                }
+            if (lo <= hi) std::printf(" reading-offset %+.3f..%+.3f ms over %zu ch (ch%d sd %.3f)", lo, hi, channels.size(),
+                                      channels.front(), stddev(readings[channels.front()]));
+            if (avN) std::printf(" | packet-video %+.0f [%+.0f..%+.0f] smp, odd pkts %ld", avSum / avN, avMin, avMax, oddPackets);
+            if (latN) std::printf(" | video loop %.3f [%.3f..%.3f] ms", latSum / latN, latMin, latMax);
+            if (frame->frameCode >= 0) std::printf(" | vt-code %+lld smp", (long long)(frame->videoTime - frame->frameCode * 1920));
+            std::printf(" | resyncs %d", cap->timestampResyncs());
+        } else {
+            std::printf(" unknown step\n");
+            return kExitUsage;
+        }
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+    return bad ? kExitNotReady : kExitOk;
+}
+
 void usage() {
     std::fprintf(stderr,
                  "Usage: avsync_cli <command> [options]\n"
@@ -733,6 +873,9 @@ void usage() {
                  "                   Loopback milestone: generate FlashBeep at each offset (default\n"
                  "                   0,+-10,+-20,+-40,+-100 ms), measure it back, and check each\n"
                  "                   reading = baseline + offset within +/-1 ms with sd < 1 ms.\n"
+                 "  loopback-study [--steps \"C P M p P M c C M\"] [--readings N] [--channels LIST]\n"
+                 "                   Diagnostic: start/stop capture (C/c) and playback (P/p), wait\n"
+                 "                   (W<ms>), set the next P's offset (O<ms>), measure (M) reading-offset.\n"
                  "\n"
                  "Exit status: 0 pass/ready, 1 no device or driver, 2 a check failed, 64 usage error.\n");
 }
@@ -752,6 +895,7 @@ int main(int argc, char** argv) {
     if (cmd == "generate") return cmdGenerate(args);
     if (cmd == "measure") return cmdMeasure(args);
     if (cmd == "selftest") return cmdSelftest(args);
+    if (cmd == "loopback-study") return cmdLoopbackStudy(args);
 #endif
     std::fprintf(stderr, "Unknown command '%s'\n\n", cmd.c_str());
     usage();

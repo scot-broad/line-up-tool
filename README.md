@@ -4,7 +4,7 @@ An SDI A/V sync measurement and line-up instrument for broadcast engineering, in
 
 It runs headless on Ubuntu 24.04 as a systemd service with a web interface. The primary hardware is a Blackmagic DeckLink SDI 4K; a DekTec backend is planned behind the same hardware abstraction layer.
 
-**Status: Phase 3 (measurement engine).** Phases 1 and 2 are complete: hardware validation (`check_system.sh`, `probe`, `duplex-test`) and the FlashBeep generator (`generate`). `avsync_cli measure` and `avsync_cli selftest` measure A/V offset on the SDI input. Readings are raw (burst onset − flash time); calibration (Phase 4) and the web interface (Phase 5) are not written yet.
+**Status: Phase 3 (measurement engine).** The loopback baseline is repeatable across reboots (+0.56 ms; see docs/loopback-baseline.md). Phases 1 and 2 are complete: hardware validation (`check_system.sh`, `probe`, `duplex-test`) and the FlashBeep generator (`generate`). `avsync_cli measure` and `avsync_cli selftest` measure A/V offset on the SDI input. Readings are raw (burst onset − flash time); calibration (Phase 4) and the web interface (Phase 5) are not written yet.
 
 ## Requirements
 
@@ -56,11 +56,13 @@ To measure:
 
 `measure` reports, per channel, a state (ACQUIRING, LOCKED, UNSTABLE or NO TONE) and the median of the last 5 readings in ms and frames. Positive means audio late. Overall states are NO SIGNAL, WRONG FORMAT, NO TEST PATTERN and MEASURING.
 
+`loopback-study --steps "C P M p P M c C M"` is a diagnostic. It starts and stops capture and playback in the order given, and prints the reading and timing data after each M.
+
 `selftest` needs the loopback cable. It plays FlashBeep at offsets of 0, ±10, ±20, ±40 and ±100 ms on all 16 channels, waits for lock and collects 10 readings at each. It then checks that every reading equals the 0 ms baseline plus the offset to within ±1 ms, with a standard deviation under 1 ms.
 
 ### How the measurement works
 
-- **Timebase:** everything is on the 48 kHz sample index taken from the card's video stream time and audio packet time. Software arrival times are never used. A break in either stream resets detection, so no reading spans a discontinuity.
+- **Timebase:** everything is on the 48 kHz sample index taken from the card's video stream time. The audio delivered with each frame is placed at that frame's start, not at the driver's audio packet time: DeckLink sometimes offsets the packet time at random on the first capture after the driver helper starts. When that happens, the capture restarts its input streams automatically. See [docs/loopback-baseline.md](docs/loopback-baseline.md). Software arrival times are never used. A break in either stream resets detection, so no reading spans a discontinuity.
 - **Flash:** each field is classed as white, dark or partial over the central half of the picture. A valid flash is exactly two white fields (field 1 + 2, or field 2 + the next field 1) between dark fields. Blended, frozen or one-field flashes give no reading and are counted as warnings.
 - **Tone:** each channel is mixed with a 1 kHz quadrature oscillator. It is low-pass filtered with a 193-tap linear-phase FIR whose delay is compensated, and decimated to 12 kHz. A burst counts only if it is at least 20 dB above the noise and above −50 dBFS, within 3% of 1 kHz, 40 ms ±25% long, and at least 80% in band. Its time is the midpoint of the interpolated 50% crossings, minus 959.5 samples. This is unaffected by gain, edge shape and filter rise time.
 - **Pairing:** each flash is paired with the bursts within ±half the flash period (at most ±1 s). One burst gives a reading, none gives NO TONE, and more than one gives AMBIGUOUS. Offsets beyond ±half the period alias to the nearer flash.

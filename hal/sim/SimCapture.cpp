@@ -99,6 +99,7 @@ bool SimCapture::frame(uint64_t index, CapturedFrame& out) {
 
     out.hasAudio = true;
     out.audioTime = out.videoTime;
+    out.audioPacketTime = out.audioTime;
     out.audioFrames = kSamplesPerFrame;
     out.channels = kAudioChannels;
     for (uint32_t i = 0; i < out.audioFrames; ++i)

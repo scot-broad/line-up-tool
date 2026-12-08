@@ -31,6 +31,10 @@ struct PlaybackStats {
     uint64_t framesLate = 0;
     uint64_t framesDropped = 0;
     uint64_t audioSamplesScheduled = 0;
+    // Diagnostics: the most recently completed frame and its hardware completion time
+    // (backend reference clock, ns; 0 if the backend cannot say).
+    int64_t lastCompletedFrame = -1;
+    int64_t lastCompletedHwNs = 0;
 };
 
 class IPlaybackDevice {

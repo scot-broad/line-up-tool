@@ -28,10 +28,16 @@ struct CapturedFrame {
     int64_t videoTime = 0;      // start of the frame
     int64_t videoDuration = 0;  // 1920 for 1080i50
     FieldStats field[2];        // [0] = field 1 (upper, even lines), [1] = field 2
+    int64_t frameCode = -1;     // frame index decoded from our own frame-code strip, -1 if absent
+    int64_t hwTimeNs = 0;       // backend hardware reference time of the frame (diagnostics), 0 if unknown
 
     // Audio: interleaved 32-bit PCM.
     bool hasAudio = false;
-    int64_t audioTime = 0;  // absolute sample index of the first sample
+    // Absolute sample index of the first sample, on the video stream timebase. Backends
+    // anchor this to the video frame the packet arrived with, not to the driver's audio
+    // packet time, which DeckLink sometimes offsets at random (see docs/loopback-baseline.md).
+    int64_t audioTime = 0;
+    int64_t audioPacketTime = 0;  // the driver's own packet time, kept for diagnostics
     uint32_t audioFrames = 0;
     int channels = 0;
     std::array<int32_t, kMaxSamples * kMaxChannels> audio{};

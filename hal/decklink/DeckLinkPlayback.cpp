@@ -10,6 +10,7 @@
 #include "hal/decklink/Com.h"
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -45,6 +46,7 @@ struct DeckLinkPlayback::Impl {
     uint64_t nextFrame = 0;   // video callback thread only (after preroll)
     uint64_t nextSample = 0;  // audio callback thread only (after preroll)
     std::vector<int32_t> audioBlock;
+    std::map<IDeckLinkVideoFrame*, uint64_t> frameIndex;  // pool frame -> index it carries (video thread)
 
     mutable std::mutex statsMutex;
     PlaybackStats st;
@@ -58,6 +60,7 @@ struct DeckLinkPlayback::Impl {
         if (ok) source->renderVideo(nextFrame, static_cast<uint8_t*>(bytes), static_cast<int>(frame->GetRowBytes()));
         buf->EndAccess(bmdBufferAccessWrite);
         if (!ok) return false;
+        frameIndex[frame] = nextFrame;
         if (output->ScheduleVideoFrame(frame, BMDTimeValue(nextFrame) * frameDuration, frameDuration, timeScale) != S_OK)
             return false;
         ++nextFrame;
@@ -90,8 +93,15 @@ struct DeckLinkPlayback::Impl {
     public:
         explicit VideoCallback(Impl& i) : CallbackBase(IID_IDeckLinkVideoOutputCallback), impl_(i) {}
         HRESULT ScheduledFrameCompleted(IDeckLinkVideoFrame* frame, BMDOutputFrameCompletionResult result) override {
+            BMDTimeValue hw = 0;
+            const bool haveHw = impl_.output->GetFrameCompletionReferenceTimestamp(frame, 1000000000, &hw) == S_OK;
+            auto it = impl_.frameIndex.find(frame);
             {
                 std::lock_guard<std::mutex> lock(impl_.statsMutex);
+                if (haveHw && it != impl_.frameIndex.end()) {
+                    impl_.st.lastCompletedFrame = int64_t(it->second);
+                    impl_.st.lastCompletedHwNs = hw;
+                }
                 switch (result) {
                     case bmdOutputFrameCompleted: ++impl_.st.framesCompleted; break;
                     case bmdOutputFrameDisplayedLate: ++impl_.st.framesLate; break;
@@ -172,6 +182,7 @@ bool DeckLinkPlayback::start(IPlaybackSource& source, std::string& error) {
     d.audioBlock.assign(size_t(kAudioChunk) * d.channels, 0);
     d.nextFrame = 0;
     d.nextSample = 0;
+    d.frameIndex.clear();
     d.stopping = false;
     {
         std::lock_guard<std::mutex> lock(d.statsMutex);
