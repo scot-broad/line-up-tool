@@ -22,8 +22,14 @@ target_compile_options(avsync_warnings INTERFACE -Wall -Wextra -Wpedantic)
 # Signal generation and (later) analysis. No vendor SDK dependencies, so it builds
 # and is unit-tested anywhere.
 add_library(avsync_engine STATIC
+  engine/FieldAnalyser.cpp
+  engine/FlashDetector.cpp
   engine/FrameCode.cpp
+  engine/Measurement.cpp
+  engine/ReadingFilter.cpp
+  engine/SyncMatcher.cpp
   engine/TextOverlay.cpp
+  engine/ToneDetector.cpp
   engine/patterns/FlashBeep.cpp)
 target_include_directories(avsync_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(avsync_engine PRIVATE avsync_warnings)
@@ -39,11 +45,12 @@ if(DECKLINK_SDK_DIR AND EXISTS "${DECKLINK_SDK_DIR}/include/DeckLinkAPI.h")
   set_target_properties(decklink_dispatch PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
   add_library(avsync_decklink STATIC
+    hal/decklink/DeckLinkCapture.cpp
     hal/decklink/DeckLinkProbe.cpp
     hal/decklink/DeckLinkPlayback.cpp
     hal/decklink/DuplexTest.cpp)
   target_include_directories(avsync_decklink PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(avsync_decklink PUBLIC decklink_dispatch PRIVATE avsync_warnings)
+  target_link_libraries(avsync_decklink PUBLIC decklink_dispatch avsync_engine PRIVATE avsync_warnings)
   set(AVSYNC_HAVE_DECKLINK ON)
 else()
   message(WARNING "DECKLINK_SDK_DIR not set or invalid: building without the DeckLink backend")
@@ -61,7 +68,10 @@ if(BUILD_TESTS)
   find_package(Catch2 3 QUIET)
   if(Catch2_FOUND)
     enable_testing()
-    add_executable(avsync_tests tests/test_flashbeep.cpp)
+    add_executable(avsync_tests
+      tests/test_flashbeep.cpp
+      tests/test_measurement.cpp
+      hal/sim/SimCapture.cpp)
     target_link_libraries(avsync_tests PRIVATE avsync_engine Catch2::Catch2WithMain avsync_warnings)
     include(Catch)
     catch_discover_tests(avsync_tests)

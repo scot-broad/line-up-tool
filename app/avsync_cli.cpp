@@ -3,9 +3,11 @@
 
 #include "hal/DeviceInfo.h"
 
+#include "engine/Measurement.h"
 #include "engine/patterns/FlashBeep.h"
 
 #ifdef AVSYNC_HAVE_DECKLINK
+#include "hal/decklink/DeckLinkCapture.h"
 #include "hal/decklink/DeckLinkPlayback.h"
 #include "hal/decklink/DeckLinkProbe.h"
 #include "hal/decklink/DuplexTest.h"
@@ -13,8 +15,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <map>
 #include <csignal>
 #include <cstdio>
 #include <iostream>
@@ -319,6 +324,296 @@ int cmdGenerate(const std::vector<std::string>& args) {
     return (s.framesLate || s.framesDropped) ? kExitNotReady : kExitOk;
 }
 
+// ---- measure / selftest -----------------------------------------------------
+
+using avsync::engine::ChannelState;
+using avsync::engine::ChannelStatus;
+using avsync::engine::GlobalState;
+using avsync::engine::Measurement;
+using avsync::engine::MeasurementConfig;
+using avsync::engine::MeasurementStatus;
+
+std::string channelSummary(const ChannelStatus& c) {
+    char b[160];
+    if (c.valueMs)
+        std::snprintf(b, sizeof b, "ch%-2d %-9s %+8.2f ms (%+5.2f fr) sd %.2f n %d", c.channel,
+                      avsync::engine::toString(c.state), *c.valueMs, *c.valueMs / 40.0, c.stdMs, c.count);
+    else
+        std::snprintf(b, sizeof b, "ch%-2d %-9s %s", c.channel, avsync::engine::toString(c.state),
+                      c.state == ChannelState::NoTone ? c.lastProblem.c_str() : "");
+    return b;
+}
+
+void printStatusLine(const MeasurementStatus& s, double wallSeconds) {
+    std::printf("%6.1fs  %-15s", wallSeconds, avsync::engine::toString(s.state));
+    if (s.state == GlobalState::Measuring)
+        std::printf(" period %s", s.periodKnown ? (std::to_string(int(std::lround(s.periodMs))) + " ms").c_str() : "?");
+    std::printf("\n");
+    if (s.state == GlobalState::Measuring)
+        for (const auto& c : s.channels) std::printf("          %s\n", channelSummary(c).c_str());
+    std::fflush(stdout);
+}
+
+// Feeds the next captured frame (or a timeout) into the measurement.
+void pump(avsync::hal::ICaptureDevice& cap, Measurement& m, avsync::hal::CapturedFrame& f) {
+    if (cap.next(f, 200))
+        m.feed(f);
+    else
+        m.noFrame(cap.wrongFormat());
+}
+
+int cmdMeasure(const std::vector<std::string>& args) {
+    MeasurementConfig mc;
+    int device = 0;
+    double seconds = 0;
+    bool verbose = false;
+    try {
+        for (size_t i = 0; i < args.size(); ++i) {
+            const std::string& a = args[i];
+            auto value = [&]() -> const std::string& {
+                if (i + 1 >= args.size()) throw std::invalid_argument(a + " needs a value");
+                return args[++i];
+            };
+            if (a == "--channels") mc.channels = parseChannels(value());
+            else if (a == "--seconds") seconds = std::stod(value());
+            else if (a == "--device") device = std::stoi(value());
+            else if (a == "--verbose") verbose = true;
+            else throw std::invalid_argument("unknown option '" + a + "'");
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "measure: %s\n", e.what());
+        return kExitUsage;
+    }
+
+    std::unique_ptr<Measurement> m;
+    try {
+        m = std::make_unique<Measurement>(mc);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "measure: %s\n", e.what());
+        return kExitUsage;
+    }
+    avsync::hal::decklink::DeckLinkCapture cap(device);
+    std::string error;
+    if (!cap.start(error)) {
+        std::fprintf(stderr, "measure: %s\n", error.c_str());
+        return kExitNoDevice;
+    }
+    std::printf("Measuring on %s (raw readings: burst onset - flash; positive = audio late)\n", cap.name().c_str());
+    std::printf("Press Ctrl+C to stop.\n\n");
+
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    auto frame = std::make_unique<avsync::hal::CapturedFrame>();
+    const auto start = std::chrono::steady_clock::now();
+    double lastPrint = -1;
+    while (!gInterrupted) {
+        pump(cap, *m, *frame);
+        for (const auto& e : m->takeEvents()) {
+            if (!verbose) continue;
+            using K = avsync::engine::ChannelOutcome::Kind;
+            if (e.outcome.kind == K::Reading)
+                std::printf("          flash %.3f s  ch%d  %+8.3f ms  level %.1f dBFS  SNR %.0f dB  %s\n",
+                            e.flashTime / 48000.0, e.channel, e.outcome.rawMs, e.outcome.tone.levelDbfs,
+                            e.outcome.tone.snrDb, e.outcome.tone.polarity < 0 ? "INVERTED" : "");
+            else
+                std::printf("          flash %.3f s  ch%d  %s\n", e.flashTime / 48000.0, e.channel,
+                            e.outcome.detail.c_str());
+        }
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        if (seconds > 0 && t >= seconds) break;
+        if (t - lastPrint >= 1.0) {
+            lastPrint = t;
+            printStatusLine(m->status(), t);
+        }
+    }
+    cap.stop();
+
+    auto s = m->status();
+    std::printf("\nSummary: %s; %llu flashes, %llu malformed, %llu discontinuities, %llu resets\n",
+                avsync::engine::toString(s.state), static_cast<unsigned long long>(s.flashes),
+                static_cast<unsigned long long>(s.malformedFlashes), static_cast<unsigned long long>(s.discontinuities),
+                static_cast<unsigned long long>(s.resets));
+    for (const auto& c : s.channels) {
+        std::printf("  %s\n", channelSummary(c).c_str());
+        if (c.count)
+            std::printf("       min %+.2f  max %+.2f  mean %+.3f ms; level %.1f dBFS, SNR %.0f dB, %.1f Hz, polarity %s, "
+                        "confidence %.0f%%%s\n",
+                        c.minMs, c.maxMs, c.meanMs, c.levelDbfs, c.snrDb, c.frequencyHz,
+                        c.polarity < 0 ? "inverted" : "normal", 100 * c.confidence,
+                        c.driftMsPerMin ? (", drift " + std::to_string(*c.driftMsPerMin) + " ms/min").c_str() : "");
+    }
+    bool locked = s.state == GlobalState::Measuring;
+    for (const auto& c : s.channels) locked = locked && c.state == ChannelState::Locked;
+    return locked ? kExitOk : kExitNotReady;
+}
+
+struct OffsetResult {
+    double requestedMs = 0, appliedMs = 0;
+    bool locked = false;
+    double lockSeconds = 0;
+    std::map<int, std::vector<double>> readings;  // channel -> raw ms
+};
+
+double mean(const std::vector<double>& v) {
+    double s = 0;
+    for (double x : v) s += x;
+    return v.empty() ? 0 : s / v.size();
+}
+double stddev(const std::vector<double>& v) {
+    if (v.size() < 2) return 0;
+    double m = mean(v), s = 0;
+    for (double x : v) s += (x - m) * (x - m);
+    return std::sqrt(s / (v.size() - 1));
+}
+
+int cmdSelftest(const std::vector<std::string>& args) {
+    std::vector<double> offsets{0, 10, -10, 20, -20, 40, -40, 100, -100};
+    std::vector<int> channels;
+    for (int c = 1; c <= 16; ++c) channels.push_back(c);
+    int device = 0, wanted = 10;
+    double timeout = 60;
+    try {
+        for (size_t i = 0; i < args.size(); ++i) {
+            const std::string& a = args[i];
+            auto value = [&]() -> const std::string& {
+                if (i + 1 >= args.size()) throw std::invalid_argument(a + " needs a value");
+                return args[++i];
+            };
+            if (a == "--offsets") {
+                offsets.clear();
+                std::stringstream ss(value());
+                std::string part;
+                while (std::getline(ss, part, ',')) offsets.push_back(std::stod(part));
+            } else if (a == "--channels") channels = parseChannels(value());
+            else if (a == "--readings") wanted = std::stoi(value());
+            else if (a == "--timeout") timeout = std::stod(value());
+            else if (a == "--device") device = std::stoi(value());
+            else throw std::invalid_argument("unknown option '" + a + "'");
+        }
+        if (offsets.empty() || wanted < 3) throw std::invalid_argument("need offsets and at least 3 readings");
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "selftest: %s\n", e.what());
+        return kExitUsage;
+    }
+
+    MeasurementConfig mc;
+    mc.channels = channels;
+    Measurement m(mc);
+    avsync::hal::decklink::DeckLinkCapture cap(device);
+    std::string error;
+    if (!cap.start(error)) {
+        std::fprintf(stderr, "selftest: %s\n", error.c_str());
+        return kExitNoDevice;
+    }
+    std::printf("Loopback self-test on %s: FlashBeep out, measured back in.\n", cap.name().c_str());
+    std::printf("Needs an SDI cable from the output to the input. %zu offsets x %d readings on %zu channel(s).\n\n",
+                offsets.size(), wanted, channels.size());
+    std::fflush(stdout);
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+
+    auto frame = std::make_unique<avsync::hal::CapturedFrame>();
+    std::vector<OffsetResult> results;
+    for (double off : offsets) {
+        if (gInterrupted) break;
+        OffsetResult r;
+        r.requestedMs = off;
+        avsync::engine::FlashBeepConfig gc;
+        gc.offsetMs = off;
+        gc.burstChannels = channels;
+        std::unique_ptr<avsync::engine::FlashBeep> pattern;
+        try {
+            pattern = std::make_unique<avsync::engine::FlashBeep>(gc);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "selftest: offset %g: %s\n", off, e.what());
+            return kExitUsage;
+        }
+        r.appliedMs = pattern->appliedOffsetMs();
+        avsync::hal::decklink::DeckLinkPlayback playback(device);
+        if (!playback.start(*pattern, error)) {
+            std::fprintf(stderr, "selftest: %s\n", error.c_str());
+            return kExitNoDevice;
+        }
+
+        // Let the old signal drain, then start clean.
+        const auto t0 = std::chrono::steady_clock::now();
+        auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+        while (elapsed() < 0.5) pump(cap, m, *frame);
+        m.reset();
+        m.takeEvents();
+
+        std::printf("Offset %+7.2f ms: ", off);
+        std::fflush(stdout);
+        bool done = false;
+        while (!done && !gInterrupted && elapsed() < timeout) {
+            pump(cap, m, *frame);
+            auto events = m.takeEvents();
+            const auto s = m.status();
+            bool allLocked = s.state == GlobalState::Measuring;
+            for (const auto& c : s.channels) allLocked = allLocked && c.state == ChannelState::Locked;
+            if (allLocked && !r.locked) {
+                r.locked = true;
+                r.lockSeconds = elapsed();
+                std::printf("locked after %.1f s, collecting", r.lockSeconds);
+                std::fflush(stdout);
+                continue;  // count readings from the next flash on
+            }
+            if (!r.locked) continue;
+            for (const auto& e : events)
+                if (e.outcome.kind == avsync::engine::ChannelOutcome::Kind::Reading)
+                    r.readings[e.channel].push_back(e.outcome.rawMs);
+            done = true;
+            for (int c : channels) done = done && int(r.readings[c].size()) >= wanted;
+        }
+        playback.stop();
+        std::printf(r.locked ? (done ? " - done\n" : " - TIMED OUT\n") : "NO LOCK within %.0f s\n", timeout);
+        std::fflush(stdout);
+        results.push_back(std::move(r));
+    }
+    cap.stop();
+
+    // Baseline: the 0 ms run (or the first run, corrected by its offset).
+    const OffsetResult* base = &results.front();
+    for (const auto& r : results)
+        if (r.requestedMs == 0) base = &r;
+    std::map<int, double> baseline;
+    for (int c : channels) baseline[c] = mean(base->readings.count(c) ? base->readings.at(c) : std::vector<double>{}) - base->appliedMs;
+
+    std::printf("\nBaseline (raw loopback reading at 0 ms):");
+    for (int c : channels) std::printf(" ch%d %+.3f", c, baseline[c]);
+    std::printf(" ms\n\n");
+    std::printf(" Offset ms | lock s | ch1 mean   sd    error | all channels: worst sd  worst error | result\n");
+    std::printf("-----------+--------+------------------------+-----------------------------------+-------\n");
+    bool allPass = true;
+    for (const auto& r : results) {
+        double worstSd = 0, worstErr = 0;
+        bool pass = r.locked;
+        for (int c : channels) {
+            auto it = r.readings.find(c);
+            if (it == r.readings.end() || int(it->second.size()) < wanted) {
+                pass = false;
+                continue;
+            }
+            const double err = mean(it->second) - baseline[c] - r.appliedMs;
+            worstSd = std::max(worstSd, stddev(it->second));
+            if (std::fabs(err) > std::fabs(worstErr)) worstErr = err;
+        }
+        pass = pass && worstSd < 1.0 && std::fabs(worstErr) <= 1.0;
+        allPass = allPass && pass;
+        const int c0 = channels.front();
+        auto it = r.readings.find(c0);
+        if (it != r.readings.end() && !it->second.empty())
+            std::printf("  %+8.2f | %6.1f | %+8.3f %5.3f %+7.3f | %21.3f %+12.3f | %s\n", r.requestedMs, r.lockSeconds,
+                        mean(it->second), stddev(it->second), mean(it->second) - baseline[c0] - r.appliedMs, worstSd,
+                        worstErr, pass ? "PASS" : "FAIL");
+        else
+            std::printf("  %+8.2f | %6s | %22s | %33s | FAIL\n", r.requestedMs, "-", "no readings", "");
+    }
+    std::printf("\nCriteria: locked, sd < 1 ms, and reading = baseline + offset within +/-1 ms on every channel.\n");
+    std::printf("Overall: %s\n", allPass ? "PASS" : "FAIL");
+    return allPass ? kExitOk : kExitNotReady;
+}
+
 int cmdDuplexTest(const std::vector<std::string>& args) {
     avsync::hal::decklink::DuplexTestOptions opts;
     bool asJson = false;
@@ -431,6 +726,13 @@ void usage() {
                  "                   on LIST (e.g. 1,2 or 1-16 or all; default 1,2). X shifts the\n"
                  "                   audio, in ms; positive = audio late. Runs until Ctrl+C unless\n"
                  "                   --seconds is given.\n"
+                 "  measure [--channels LIST] [--seconds N] [--device N] [--verbose]\n"
+                 "                   Measure A/V offset of a FlashBeep signal on the SDI input.\n"
+                 "                   Default channels 1,2. Raw readings (no calibration yet).\n"
+                 "  selftest [--offsets LIST] [--readings N] [--channels LIST] [--timeout S]\n"
+                 "                   Loopback milestone: generate FlashBeep at each offset (default\n"
+                 "                   0,+-10,+-20,+-40,+-100 ms), measure it back, and check each\n"
+                 "                   reading = baseline + offset within +/-1 ms with sd < 1 ms.\n"
                  "\n"
                  "Exit status: 0 pass/ready, 1 no device or driver, 2 a check failed, 64 usage error.\n");
 }
@@ -448,6 +750,8 @@ int main(int argc, char** argv) {
 #ifdef AVSYNC_HAVE_DECKLINK
     if (cmd == "duplex-test") return cmdDuplexTest(args);
     if (cmd == "generate") return cmdGenerate(args);
+    if (cmd == "measure") return cmdMeasure(args);
+    if (cmd == "selftest") return cmdSelftest(args);
 #endif
     std::fprintf(stderr, "Unknown command '%s'\n\n", cmd.c_str());
     usage();
