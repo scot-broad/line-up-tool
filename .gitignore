@@ -1,0 +1,24 @@
+# Build output
+build/
+build-*/
+
+# Blackmagic DeckLink SDK and Desktop Video: not redistributable, never commit
+decklink-sdk/
+Blackmagic*/
+Blackmagic*.zip
+Blackmagic*.tar
+Blackmagic*.tar.gz
+DeckLinkAPI*.h
+DeckLinkAPI*.cpp
+LinuxCOM.h
+
+# Machine-written calibration and local config
+calibration.yaml
+config.yaml
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
