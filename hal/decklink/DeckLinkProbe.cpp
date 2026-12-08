@@ -3,58 +3,15 @@
 
 #include "hal/decklink/DeckLinkProbe.h"
 
-#include <DeckLinkAPI.h>
+#include "hal/decklink/Com.h"
 
-#include <cstdlib>
 #include <string>
 #include <utility>
 
 namespace avsync::hal::decklink {
 namespace {
 
-// Minimal owning pointer for DeckLink COM-style interfaces.
-template <class T>
-class Com {
-public:
-    Com() = default;
-    explicit Com(T* p) : p_(p) {}
-    ~Com() { reset(); }
-    Com(const Com&) = delete;
-    Com& operator=(const Com&) = delete;
-    Com(Com&& o) noexcept : p_(std::exchange(o.p_, nullptr)) {}
-
-    T* get() const { return p_; }
-    T* operator->() const { return p_; }
-    explicit operator bool() const { return p_ != nullptr; }
-    T** put() { reset(); return &p_; }
-    void** putVoid() { return reinterpret_cast<void**>(put()); }
-    void reset() {
-        if (p_) {
-            p_->Release();
-            p_ = nullptr;
-        }
-    }
-
-private:
-    T* p_ = nullptr;
-};
-
-// On Linux the SDK returns strings allocated with malloc; the caller frees them.
-std::string take(const char* s) {
-    if (!s) return {};
-    std::string out(s);
-    std::free(const_cast<char*>(s));
-    return out;
-}
-
-std::string fourcc(uint32_t v) {
-    std::string s;
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        char c = static_cast<char>((v >> shift) & 0xFF);
-        s += (c >= 32 && c < 127) ? c : '?';
-    }
-    return s;
-}
+std::string take(const char* s) { return takeString(s); }
 
 std::string duplexName(int64_t v) {
     switch (static_cast<BMDDuplexMode>(v)) {

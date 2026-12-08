@@ -5,6 +5,7 @@
 
 #ifdef AVSYNC_HAVE_DECKLINK
 #include "hal/decklink/DeckLinkProbe.h"
+#include "hal/decklink/DuplexTest.h"
 #endif
 
 #include <nlohmann/json.hpp>
@@ -206,6 +207,100 @@ int cmdProbe(const std::vector<std::string>& args) {
     return kExitNotReady;
 }
 
+#ifdef AVSYNC_HAVE_DECKLINK
+int cmdDuplexTest(const std::vector<std::string>& args) {
+    avsync::hal::decklink::DuplexTestOptions opts;
+    bool asJson = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "--json") {
+            asJson = true;
+        } else if ((a == "--seconds" || a == "--device") && i + 1 < args.size()) {
+            try {
+                if (a == "--seconds")
+                    opts.seconds = std::stod(args[++i]);
+                else
+                    opts.deviceIndex = std::stoi(args[++i]);
+            } catch (...) {
+                std::fprintf(stderr, "duplex-test: bad value for %s\n", a.c_str());
+                return kExitUsage;
+            }
+        } else {
+            std::fprintf(stderr, "duplex-test: unknown option '%s'\n", a.c_str());
+            return kExitUsage;
+        }
+    }
+    if (opts.seconds < 2 || opts.seconds > 3600) {
+        std::fprintf(stderr, "duplex-test: --seconds must be between 2 and 3600\n");
+        return kExitUsage;
+    }
+
+    if (!asJson)
+        std::fprintf(stderr, "Playing 1080i50 and capturing over the loopback for %.0f s...\n", opts.seconds);
+    opts.progress = !asJson;
+    auto r = avsync::hal::decklink::runDuplexTest(opts);
+
+    if (asJson) {
+        json j;
+        j["device"] = r.deviceName;
+        if (!r.error.empty()) j["error"] = r.error;
+        j["seconds"] = r.seconds;
+        j["output"] = {{"framesScheduled", r.framesScheduled}, {"framesCompleted", r.framesCompleted},
+                       {"framesLate", r.framesLate}, {"framesDropped", r.framesDropped},
+                       {"audioSamplesScheduled", r.audioSamplesScheduled}};
+        j["video"] = {{"framesIn", r.framesIn}, {"framesNoSignal", r.framesNoSignal},
+                      {"formatChanges", r.formatChanges}, {"detectedMode", r.detectedMode},
+                      {"firstLockSeconds", r.firstLockSeconds}, {"framesAfterLock", r.framesAfterLock},
+                      {"counterDecoded", r.counterDecoded}, {"counterInvalid", r.counterInvalid},
+                      {"counterDiscontinuities", r.counterDiscontinuities}, {"fieldMismatches", r.fieldMismatches},
+                      {"streamTimeDiscontinuities", r.videoTimeDiscontinuities}};
+        j["audio"] = {{"packets", r.audioPackets}, {"discontinuities", r.audioDiscontinuities},
+                      {"wrongSize", r.audioWrongSize}, {"minPacketSamples", r.minPacketSamples},
+                      {"maxPacketSamples", r.maxPacketSamples}, {"avOffsetValid", r.avOffsetValid},
+                      {"avOffsetMinSamples", r.avOffsetMinSamples}, {"avOffsetMaxSamples", r.avOffsetMaxSamples}};
+        j["audio"]["levels"] = json::array();
+        for (const auto& l : r.levels)
+            j["audio"]["levels"].push_back(
+                {{"channel", l.channel}, {"expectedDbfs", l.expectedDbfs}, {"measuredDbfs", l.measuredDbfs}});
+        j["loopDelayFrames"] = r.loopDelayValid ? json{{"min", r.loopDelayMinFrames}, {"max", r.loopDelayMaxFrames}}
+                                                : json(nullptr);
+        j["checks"] = json::array();
+        for (const auto& c : r.checks) j["checks"].push_back({{"check", c.name}, {"pass", c.pass}, {"detail", c.detail}});
+        j["pass"] = r.pass;
+        std::cout << j.dump(2) << '\n';
+    } else if (!r.error.empty()) {
+        std::printf("Error: %s\n", r.error.c_str());
+    } else {
+        std::printf("\nDevice: %s\n", r.deviceName.c_str());
+        std::printf("\nOutput   : %llu frames completed, %llu late, %llu dropped; %.1f s of audio scheduled\n",
+                    static_cast<unsigned long long>(r.framesCompleted), static_cast<unsigned long long>(r.framesLate),
+                    static_cast<unsigned long long>(r.framesDropped), r.audioSamplesScheduled / 48000.0);
+        std::printf("Input    : %llu frames (%llu without signal), detected %s\n",
+                    static_cast<unsigned long long>(r.framesIn), static_cast<unsigned long long>(r.framesNoSignal),
+                    r.detectedMode.empty() ? "nothing" : r.detectedMode.c_str());
+        if (r.loopDelayValid)
+            std::printf("Loop delay (approximate, software-sampled): %d to %d frames\n", r.loopDelayMinFrames,
+                        r.loopDelayMaxFrames);
+        if (r.avOffsetValid)
+            std::printf("Audio packet time - video stream time: %lld to %lld samples\n",
+                        static_cast<long long>(r.avOffsetMinSamples), static_cast<long long>(r.avOffsetMaxSamples));
+        if (!r.levels.empty()) {
+            std::printf("\n  Ch  expected  measured  error\n");
+            for (const auto& l : r.levels)
+                std::printf("  %2d  %6.2f    %6.2f    %+5.2f dB\n", l.channel, l.expectedDbfs, l.measuredDbfs,
+                            l.measuredDbfs - l.expectedDbfs);
+            std::printf("  (dBFS, sine-peak referenced)\n");
+        }
+        std::printf("\nChecks\n");
+        for (const auto& c : r.checks)
+            std::printf("  [%s] %s - %s\n", c.pass ? "PASS" : "FAIL", c.name.c_str(), c.detail.c_str());
+        std::printf("\nResult: %s\n", r.pass ? "PASS" : "FAIL");
+    }
+    if (!r.error.empty()) return kExitNoDevice;
+    return r.pass ? kExitOk : kExitNotReady;
+}
+#endif
+
 void usage() {
     std::fprintf(stderr,
                  "Usage: avsync_cli <command> [options]\n"
@@ -213,9 +308,13 @@ void usage() {
                  "Commands:\n"
                  "  probe [--json]   Report devices, capabilities and live input/reference status.\n"
                  "                   Read-only: opens no streams and changes no settings.\n"
+                 "  duplex-test [--seconds N] [--device N] [--json]\n"
+                 "                   Needs an SDI cable from the card's output to its input.\n"
+                 "                   Plays 1080i50 with a frame counter and 16 channels of 1 kHz tone\n"
+                 "                   (ch n at -(17+n) dBFS) while capturing, and checks the loop.\n"
+                 "                   Default 10 s.\n"
                  "\n"
-                 "Exit status for probe: 0 ready for loopback, 1 no device or driver,\n"
-                 "                       2 device found but a readiness check failed.\n");
+                 "Exit status: 0 pass/ready, 1 no device or driver, 2 a check failed, 64 usage error.\n");
 }
 
 }  // namespace
@@ -228,6 +327,9 @@ int main(int argc, char** argv) {
     std::string cmd = argv[1];
     std::vector<std::string> args(argv + 2, argv + argc);
     if (cmd == "probe") return cmdProbe(args);
+#ifdef AVSYNC_HAVE_DECKLINK
+    if (cmd == "duplex-test") return cmdDuplexTest(args);
+#endif
     std::fprintf(stderr, "Unknown command '%s'\n\n", cmd.c_str());
     usage();
     return kExitUsage;

@@ -4,7 +4,7 @@ An SDI A/V sync measurement and line-up instrument for broadcast engineering, in
 
 It runs headless on Ubuntu 24.04 as a systemd service with a web interface. The primary hardware is a Blackmagic DeckLink SDI 4K; a DekTec backend is planned behind the same hardware abstraction layer.
 
-**Status: Phase 1 (hardware validation).** `avsync_cli probe` and `scripts/check_system.sh` work. Generation, measurement and the web interface are not written yet.
+**Status: Phase 1 (hardware validation).** `scripts/check_system.sh`, `avsync_cli probe` and `avsync_cli duplex-test` work, and the duplex loopback test passes on a DeckLink SDI 4K. Test-signal generation, measurement and the web interface are not written yet.
 
 ## Requirements
 
@@ -29,7 +29,15 @@ Without `DECKLINK_SDK_DIR` the project still builds, but with no hardware backen
 ./build/avsync_cli probe --json  # the same, as JSON
 ```
 
-`probe` exits 0 when a device can run the loopback milestone (1080i50 SDI capture and playback, full duplex), 1 when no device or driver is found, and 2 when a device fails a readiness check.
+With a short SDI cable from the card's output to its input:
+
+```bash
+./build/avsync_cli duplex-test --seconds 60   # play and capture 1080i50 at the same time
+```
+
+`duplex-test` plays 1080i50 with a machine-readable frame counter and a 1 kHz tone on all 16 embedded channels (channel n at −(17+n) dBFS) while capturing the same signal. It checks that every frame arrives in order, that output timing has no late or dropped frames, that audio packets are continuous at 1920 samples, that audio packet times are locked to video stream times, and that every channel arrives on the right channel at the right level.
+
+Exit status for all commands: 0 pass or ready, 1 no device or driver, 2 a check failed, 64 usage error.
 
 ## Layout
 

@@ -27,7 +27,9 @@ if(DECKLINK_SDK_DIR AND EXISTS "${DECKLINK_SDK_DIR}/include/DeckLinkAPI.h")
   target_link_libraries(decklink_dispatch PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
   set_target_properties(decklink_dispatch PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-  add_library(avsync_decklink STATIC hal/decklink/DeckLinkProbe.cpp)
+  add_library(avsync_decklink STATIC
+    hal/decklink/DeckLinkProbe.cpp
+    hal/decklink/DuplexTest.cpp)
   target_include_directories(avsync_decklink PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(avsync_decklink PUBLIC decklink_dispatch PRIVATE avsync_warnings)
   set(AVSYNC_HAVE_DECKLINK ON)
