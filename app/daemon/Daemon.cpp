@@ -264,13 +264,29 @@ bool Daemon::setGenerator(const std::string& mode, double offsetMs, std::string&
             error = "pairs must be 1-8";
             return false;
         }
-    std::lock_guard<std::mutex> lock(genMutex_);
-    if (playback_) playback_->stop();
-    playback_.reset();
-    source_.reset();
-    genMode_ = "off";
-    genError_.clear();
+    std::lock_guard<std::mutex> switching(genSwitchMutex_);
+    // Stop the current output first: only one playback can use the card's output.
+    std::unique_ptr<hal::decklink::DeckLinkPlayback> oldPlayback;
+    std::unique_ptr<hal::IPlaybackSource> oldSource;
+    {
+        std::lock_guard<std::mutex> lock(genMutex_);
+        oldPlayback = std::move(playback_);
+        oldSource = std::move(source_);
+        genMode_ = "off";
+        genError_.clear();
+    }
+    if (oldPlayback) oldPlayback->stop();
+    oldPlayback.reset();
+    oldSource.reset();
     if (mode == "off") return true;
+
+    auto fail = [&](const std::string& e) {
+        error = e;
+        std::lock_guard<std::mutex> lock(genMutex_);
+        genError_ = e;
+        return false;
+    };
+    std::unique_ptr<hal::IPlaybackSource> source;
     try {
         if (mode == "flashbeep") {
             engine::FlashBeepConfig fc;
@@ -280,28 +296,30 @@ bool Daemon::setGenerator(const std::string& mode, double offsetMs, std::string&
                 fc.burstChannels.push_back(2 * p - 1);
                 fc.burstChannels.push_back(2 * p);
             }
-            source_ = std::make_unique<engine::FlashBeep>(fc);
+            source = std::make_unique<engine::FlashBeep>(fc);
         } else if (mode == "clip") {
-            if (cfg_.clip.empty()) throw std::runtime_error("no clip configured (set 'clip' in the config file)");
+            std::string clip;
+            {
+                std::lock_guard<std::mutex> lock(cfgMutex_);
+                clip = cfg_.clip;
+            }
+            if (clip.empty()) throw std::runtime_error("no clip configured (set 'clip' in the config file)");
             engine::ClipConfig cc;
-            cc.prefix = cfg_.clip;
+            cc.prefix = clip;
             cc.offsetMs = offsetMs;
             cc.pairs = pairs;
-            source_ = std::make_unique<engine::ClipSource>(cc);
+            source = std::make_unique<engine::ClipSource>(cc);  // loads the clip: can take seconds
         } else {
             throw std::runtime_error("unknown generator mode '" + mode + "'");
         }
     } catch (const std::exception& e) {
-        error = genError_ = e.what();
-        return false;
+        return fail(e.what());
     }
-    playback_ = std::make_unique<hal::decklink::DeckLinkPlayback>(cfg_.device);
-    if (!playback_->start(*source_, error)) {
-        genError_ = error;
-        playback_.reset();
-        source_.reset();
-        return false;
-    }
+    auto playback = std::make_unique<hal::decklink::DeckLinkPlayback>(cfg_.device);
+    if (!playback->start(*source, error)) return fail(error);
+    std::lock_guard<std::mutex> lock(genMutex_);
+    source_ = std::move(source);
+    playback_ = std::move(playback);
     genMode_ = mode;
     genOffsetMs_ = offsetMs;
     genPairs_ = pairs;

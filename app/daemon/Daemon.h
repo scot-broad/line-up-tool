@@ -86,7 +86,10 @@ private:
     bool collectEvents_ = false;
     std::vector<engine::ReadingEvent> collected_;
 
-    // generator
+    // generator. genSwitchMutex_ serialises changes, which can be slow (loading a clip,
+    // starting playback); genMutex_ guards the state and is only held briefly, so the
+    // status page never waits for a change.
+    std::mutex genSwitchMutex_;
     std::mutex genMutex_;
     std::unique_ptr<hal::decklink::DeckLinkPlayback> playback_;
     std::unique_ptr<hal::IPlaybackSource> source_;
