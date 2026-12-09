@@ -145,12 +145,6 @@ Readout makeReadout(const MeasurementStatus& s, const std::vector<int>& measured
             if (r.pattern.empty() && !c->pattern.empty() && c->state == ChannelState::Locked) r.pattern = c->pattern;
     }
 
-    const SyncStandard& st = cfg.standard;
-    char limits[200];
-    std::snprintf(limits, sizeof limits,
-                  "Green = within the %s per-stage limits (%g ms early to %g ms late); amber = within its "
-                  "end-to-end limits (%g ms early to %g ms late); red = outside.",
-                  st.name.c_str(), st.stage.earlyMs, st.stage.lateMs, st.endToEnd.earlyMs, st.endToEnd.lateMs);
     switch (s.state) {
         case GlobalState::NoSignal:
             r.headline = "NO SIGNAL";
@@ -185,8 +179,7 @@ Readout makeReadout(const MeasurementStatus& s, const std::vector<int>& measured
                 r.guidance = "Test pattern seen. Waiting for stable readings, which takes about 3 flashes.";
             } else {
                 r.headline = "MEASURING";
-                r.guidance = "Positive = audio late (behind the picture). " + std::string(limits) +
-                             " Pairs shown grey carry no audio.";
+                r.guidance = std::to_string(r.pairsLocked) + (r.pairsLocked == 1 ? " pair" : " pairs") + " measured.";
             }
             break;
     }
