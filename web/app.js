@@ -195,7 +195,7 @@ function draw(j) {
   if (!j.device.open || !ref.known) { fref.textContent = '—'; fref.className = 'off'; }
   else if (ref.locked) { fref.textContent = (refFmt || 'present') + ', locked'; fref.className = 'ok'; }
   else if (ref.format) { fref.textContent = refFmt + ', not locked'; fref.className = 'warn'; }
-  else { fref.textContent = 'none (free run)'; fref.className = 'off'; }
+  else { fref.textContent = 'free run'; fref.className = 'off'; }
 
   j.pairs.forEach((p, i) => drawPair(rows[i], p));
 

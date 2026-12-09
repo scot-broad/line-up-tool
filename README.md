@@ -54,7 +54,7 @@ sudo systemctl restart avsyncd                                         # after a
 Then browse to `http://<server>/`. On a desktop-sized window the page does not scroll, apart from the right-hand column (preview, generator, calibration, help, diagnostics). The page shows:
 
 - **Status line:** NO SIGNAL / WRONG FORMAT / NO TEST PATTERN / NO AUDIO / ACQUIRING / MEASURING, with what to do about it.
-- **Header:** input format, pattern, flash period, calibration, and **Reference**: the card's Ref (genlock) input. "locked" means the generator output is timed to house reference; "none (free run)" means it runs on the card's own clock, so a frame synchroniser fed from it will drop or repeat a frame now and then.
+- **Header:** input format, pattern, flash period, calibration, and **Reference**: the card's Ref (genlock) input. "locked" means the generator output is timed to house reference; "free run" means it runs on the card's own clock, so a frame synchroniser fed from it will drop or repeat a frame now and then.
 - **One bar per audio pair** (pair 1 = channels 1/2 … pair 8 = channels 15/16):
   - Positive = audio late. The colours follow **EBU R37-2007**:
     - green: within the per-stage limits, 5 ms early to 15 ms late;
