@@ -36,6 +36,15 @@ public:
     // How many times the input streams were restarted to clear bad audio timestamps.
     int timestampResyncs() const;
 
+    // The card's Ref (genlock) input, as the driver reports it. When locked, the card's
+    // SDI output is timed to it. `known` is false if the driver does not say.
+    struct Reference {
+        bool known = false;
+        bool locked = false;
+        std::string format;  // e.g. "1080i50"; empty when nothing is detected
+    };
+    Reference reference() const;
+
     // Picture preview for monitoring only. When enabled, every 5th frame the callback
     // copies a 640x360 nearest-neighbour subsample (YUV, 3 bytes per pixel) into a
     // buffer, skipping the copy if a reader holds it. It is not part of the measurement

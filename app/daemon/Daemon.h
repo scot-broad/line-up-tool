@@ -15,6 +15,7 @@
 #include "app/daemon/Config.h"
 #include "engine/Measurement.h"
 #include "engine/Readout.h"
+#include "hal/decklink/DeckLinkCapture.h"
 
 #include <nlohmann/json.hpp>
 
@@ -53,6 +54,7 @@ private:
         std::string deviceName;
         bool ownSignal = false;  // our own FlashBeep frame code is on the input (loopback)
         int resyncs = 0;
+        hal::decklink::DeckLinkCapture::Reference reference;
     };
 
     void captureLoop();

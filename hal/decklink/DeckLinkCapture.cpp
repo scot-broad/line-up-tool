@@ -216,6 +216,33 @@ bool DeckLinkCapture::latestPreview(Preview& out, uint64_t sinceSeq) const {
     out = impl_->preview;
     return true;
 }
+DeckLinkCapture::Reference DeckLinkCapture::reference() const {
+    Reference r;
+    if (!impl_->device) return r;
+    Com<IDeckLinkStatus> st;
+    if (impl_->device->QueryInterface(IID_IDeckLinkStatus, st.putVoid()) != S_OK) return r;
+    bool locked = false;
+    if (st->GetFlag(bmdDeckLinkStatusReferenceSignalLocked, &locked) != S_OK) return r;
+    r.known = true;
+    r.locked = locked;
+    int64_t v = 0;
+    // The driver reports bmdModeUnknown when nothing is detected.
+    if (st->GetInt(bmdDeckLinkStatusReferenceSignalMode, &v) == S_OK && v != 0 && v != bmdModeUnknown) {
+        r.format = fourcc(uint32_t(v));
+        Com<IDeckLinkDisplayModeIterator> it;
+        if (impl_->input && impl_->input->GetDisplayModeIterator(it.put()) == S_OK) {
+            Com<IDeckLinkDisplayMode> dm;
+            while (it->Next(dm.put()) == S_OK) {
+                if (dm->GetDisplayMode() != BMDDisplayMode(v)) continue;
+                const char* name = nullptr;
+                if (dm->GetName(&name) == S_OK) r.format = takeString(name);
+                break;
+            }
+        }
+    }
+    return r;
+}
+
 std::string DeckLinkCapture::detectedFormat() const {
     std::lock_guard<std::mutex> lock(impl_->formatMutex);
     return impl_->detected;

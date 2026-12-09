@@ -188,6 +188,15 @@ function draw(j) {
   const cal = j.calibration;
   $('f-cal').textContent = cal.measured ? signed(cal.loopbackCorrectionMs, 2) + ' ms' + (cal.driverChanged ? ' (driver changed)' : '') : 'none';
 
+  // Reference (genlock) input
+  const ref = j.reference || {};
+  const fref = $('f-ref');
+  const refFmt = (ref.format || '').replace(/^(\d+[ip])\s*(\d)/, '$1 $2');
+  if (!j.device.open || !ref.known) { fref.textContent = '—'; fref.className = 'off'; }
+  else if (ref.locked) { fref.textContent = (refFmt || 'present') + ', locked'; fref.className = 'ok'; }
+  else if (ref.format) { fref.textContent = refFmt + ', not locked'; fref.className = 'warn'; }
+  else { fref.textContent = 'none (free run)'; fref.className = 'off'; }
+
   j.pairs.forEach((p, i) => drawPair(rows[i], p));
 
   // Generator

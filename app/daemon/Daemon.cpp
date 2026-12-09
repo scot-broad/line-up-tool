@@ -68,6 +68,8 @@ void Daemon::captureLoop() {
     auto frame = std::make_unique<hal::CapturedFrame>();
     auto lastPublish = Clock::now() - std::chrono::seconds(1);
     auto lastOwnCode = Clock::now() - std::chrono::hours(1);
+    auto lastRefPoll = Clock::now() - std::chrono::hours(1);
+    hal::decklink::DeckLinkCapture::Reference reference;
     std::string deviceError;
 
     while (running_) {
@@ -115,6 +117,12 @@ void Daemon::captureLoop() {
             s.deviceName = capture_->name();
             s.ownSignal = seconds(now - lastOwnCode) < 1.0;
             s.resyncs = capture_->timestampResyncs();
+            // The reference status is a driver query: once a second is plenty.
+            if (now - lastRefPoll >= std::chrono::seconds(1)) {
+                lastRefPoll = now;
+                reference = capture_->reference();
+            }
+            s.reference = reference;
             std::lock_guard<std::mutex> lock(snapMutex_);
             snap_ = std::move(s);
         }
@@ -149,6 +157,7 @@ json Daemon::statusJson() {
     json j;
     j["device"] = {{"open", s.deviceOpen}, {"name", s.deviceName}, {"error", s.deviceError}, {"driver", driverVersion_}};
     j["input"] = {{"detectedFormat", s.detectedFormat}, {"ownSignal", s.ownSignal}, {"timestampResyncs", s.resyncs}};
+    j["reference"] = {{"known", s.reference.known}, {"locked", s.reference.locked}, {"format", s.reference.format}};
     j["state"] = engine::toString(r.state);
     j["headline"] = s.deviceOpen ? r.headline : "NO DEVICE";
     j["guidance"] = s.deviceOpen ? r.guidance

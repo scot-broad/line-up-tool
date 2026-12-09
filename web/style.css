@@ -37,6 +37,7 @@ button { font: inherit; }
 .facts div { display: flex; flex-direction: column; }
 .facts dt { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
 .facts dd { margin: 0; font-size: 14px; }
+.facts dd.ok { color: var(--ok); } .facts dd.warn { color: var(--warn); } .facts dd.off { color: var(--muted); }
 
 /* ---------- status banner ---------- */
 .banner {
