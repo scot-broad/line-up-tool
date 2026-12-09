@@ -54,7 +54,7 @@ button { font: inherit; }
    On a desktop-sized window the page is fixed: header, banner and meters stay put and
    only the right-hand column (preview, generator, calibration ...) scrolls. On a narrow
    or short screen it falls back to one ordinary scrolling column. */
-.layout { display: grid; grid-template-columns: minmax(0, 11fr) minmax(400px, 9fr); gap: 16px; padding: 16px 20px; }
+.layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(380px, 2fr); gap: 16px; padding: 16px 20px; }
 .panel { background: var(--panel); border: 1px solid var(--line); padding: 14px 16px; }
 .side { display: flex; flex-direction: column; gap: 16px; }
 .side > * { flex-shrink: 0; }
@@ -64,12 +64,6 @@ button { font: inherit; }
 .note { color: var(--faint); font-size: 12px; margin: 14px 0 0; }
 
 /* ---------- pairs ---------- */
-.pairs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
-.legend span { display: inline-flex; align-items: center; gap: 6px; }
-.sw { display: inline-block; width: 10px; height: 10px; }
-.sw.ok { background: var(--ok); } .sw.warn { background: var(--warn); }
-.sw.bad { background: var(--bad); } .sw.off { background: var(--off); }
 
 .axis, .row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 150px; gap: 12px; align-items: center; }
 .axis { margin-top: 10px; height: 48px; }
@@ -167,10 +161,15 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .progress { height: 4px; background: var(--line); margin-top: 10px; }
 .progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 
-.help summary { cursor: pointer; list-style: none; }
-.help summary::-webkit-details-marker { display: none; }
-.help summary h2::after { content: " +"; }
-.help[open] summary h2::after { content: " −"; }
+/* Collapsible panels (calibration, help, diagnostics): closed by default. */
+.fold summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.fold summary::-webkit-details-marker { display: none; }
+.fold summary h2::after { content: " +"; }
+.fold[open] summary h2::after { content: " −"; }
+.fold[open] summary { margin-bottom: 10px; }
+.fold summary:hover h2 { color: var(--text); }
+.summary-value { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fold[open] .summary-value { display: none; }
 .help ol { margin: 10px 0 0; padding-left: 18px; color: var(--muted); }
 .help li { margin-bottom: 6px; }
 .help b { color: var(--text); font-weight: 600; }

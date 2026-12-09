@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 let limits = { name: 'EBU R37', stage: { earlyMs: 5, lateMs: 15 }, endToEnd: { earlyMs: 40, lateMs: 60 } };
 let scaleMin = -80, scaleMax = 120;
 let limitsKey = '';
+let calWasRunning = false;
 let rows = [];
 let lastOk = 0;
 let busy = false;
@@ -82,7 +83,7 @@ function buildRows() {
   }
 }
 
-// Draws everything that depends on the limits: scale, bands, ticks and legend.
+// Draws everything that depends on the limits: scale, bands and ticks.
 function setLimits(l) {
   limits = l;
   scaleMin = -2 * l.endToEnd.earlyMs || -80;
@@ -103,9 +104,6 @@ function setLimits(l) {
     }
     r.zero.style.left = pct(0) + '%';
   }
-  const range = (x) => x.earlyMs + ' ms early to ' + x.lateMs + ' ms late';
-  $('lg-stage').textContent = 'per stage: ' + range(l.stage);
-  $('lg-e2e').textContent = 'end to end: ' + range(l.endToEnd);
   $('lg-name').textContent = l.name;
 }
 
@@ -217,6 +215,9 @@ function draw(j) {
   const running = job.state === 'running';
   $('cal-run').disabled = running;
   $('cal-progress').hidden = !running;
+  $('cal-summary').textContent = running ? 'running…' : cal.measured ? signed(cal.loopbackCorrectionMs, 2) + ' ms' : 'none';
+  if (running && !calWasRunning) $('cal-panel').open = true;  // show progress while it runs
+  calWasRunning = running;
   $('cal-progress').firstElementChild.style.width = Math.round(100 * job.progress) + '%';
   if (job.state !== 'idle') $('cal-msg').textContent = job.message;
 

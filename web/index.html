@@ -28,15 +28,7 @@
 
 <main class="layout">
   <section class="panel pairs" aria-label="A/V offset per audio pair">
-    <div class="pairs-head">
-      <h2>Offset per audio pair</h2>
-      <div class="legend">
-        <span><i class="sw ok"></i><span id="lg-stage">per stage</span></span>
-        <span><i class="sw warn"></i><span id="lg-e2e">end to end</span></span>
-        <span><i class="sw bad"></i>outside</span>
-        <span><i class="sw off"></i>no audio</span>
-      </div>
-    </div>
+    <h2>Offset per audio pair</h2>
     <div class="axis" aria-hidden="true">
       <div class="dir early">← audio<br>early</div>
       <div class="scale" id="scale"></div>
@@ -74,8 +66,8 @@
       <p class="hint" id="gen-hint">Plays a test signal on the card's SDI output, e.g. to feed a chain or for the loopback calibration.</p>
     </section>
 
-    <section class="panel">
-      <div class="panel-head"><h2>Loopback calibration</h2></div>
+    <details class="panel fold" id="cal-panel">
+      <summary><h2>Loopback calibration</h2><span class="summary-value" id="cal-summary"></span></summary>
       <dl class="kv">
         <div><dt>Correction</dt><dd id="cal-value">none</dd></div>
         <div><dt>Measured</dt><dd id="cal-date">never</dd></div>
@@ -86,9 +78,9 @@
         <button id="cal-run" class="primary">Calibrate</button>
         <button id="cal-clear">Clear</button>
       </div>
-    </section>
+    </details>
 
-    <details class="panel help">
+    <details class="panel fold help">
       <summary><h2>How to measure</h2></summary>
       <ol>
         <li>Feed the chain under test with the <b>Sync-it 1080i50</b> clip (e.g. from the HyperDeck), or set the generator here to FlashBeep and route the card's output into the chain.</li>
@@ -100,10 +92,11 @@
       </ol>
     </details>
 
-    <section class="panel diag">
-      <div class="panel-head"><h2>Diagnostics</h2><button id="reset" class="small">Restart measurement</button></div>
+    <details class="panel fold diag">
+      <summary><h2>Diagnostics</h2></summary>
       <dl class="kv small" id="diag"></dl>
-    </section>
+      <div class="buttons"><button id="reset">Restart measurement</button></div>
+    </details>
   </aside>
 </main>
 
