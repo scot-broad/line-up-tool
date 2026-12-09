@@ -44,20 +44,20 @@ struct DeckLinkCapture::Impl {
     Preview preview;
     uint64_t previewCounter = 0;  // callback thread only
 
-    // Nearest-neighbour 3:1 subsample of a 1920x1080 UYVY frame. Called from the capture
-    // callback; skips the frame rather than wait for a reader.
+    // 2:1 subsample of a 1920x1080 UYVY frame on every 2nd frame (12.5 a second). Lines
+    // are taken from one field only (every other line), so motion shows no interlace
+    // combing; horizontally each UYVY macropixel gives one pixel (the two lumas averaged).
+    // Called from the capture callback; skips the frame rather than wait for a reader.
     void grabPreview(const uint8_t* px, int rowBytes) {
-        if (!previewOn || (previewCounter++ % 5) != 0) return;
+        if (!previewOn || (previewCounter++ % 2) != 0) return;
         std::unique_lock<std::mutex> lock(previewMutex, std::try_to_lock);
         if (!lock.owns_lock()) return;
         preview.yuv.resize(size_t(Preview::kWidth) * Preview::kHeight * 3);
         uint8_t* out = preview.yuv.data();
         for (int y = 0; y < Preview::kHeight; ++y) {
-            const uint8_t* row = px + size_t(y * 3) * rowBytes;
-            for (int x = 0; x < Preview::kWidth; ++x) {
-                const int sx = x * 3;
-                const uint8_t* mp = row + (sx / 2) * 4;  // U Y0 V Y1
-                *out++ = mp[(sx & 1) ? 3 : 1];
+            const uint8_t* mp = px + size_t(y * 2) * rowBytes;  // U Y0 V Y1, U Y0 V Y1, ...
+            for (int x = 0; x < Preview::kWidth; ++x, mp += 4) {
+                *out++ = uint8_t((mp[1] + mp[3] + 1) >> 1);
                 *out++ = mp[0];
                 *out++ = mp[2];
             }

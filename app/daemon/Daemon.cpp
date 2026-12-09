@@ -34,8 +34,6 @@ std::string isoNow() {
 
 json optJson(const std::optional<double>& v) { return v ? json(*v) : json(nullptr); }
 
-uint8_t clamp8(double v) { return uint8_t(std::lround(std::clamp(v, 0.0, 255.0))); }
-
 }  // namespace
 
 Daemon::Daemon(Config cfg, std::string configPath) : cfg_(std::move(cfg)), configPath_(std::move(configPath)) {
@@ -228,19 +226,33 @@ bool Daemon::previewJpeg(std::string& out) {
     }
     std::lock_guard<std::mutex> jl(jpegMutex_);
     if (fresh) {
-        // BT.709 limited-range YUV to RGB.
+        // BT.709 limited-range YUV to RGB, from lookup tables (16.16 fixed point).
+        static const struct Tables {
+            int y[256], rv[256], gu[256], gv[256], bu[256];
+            Tables() {
+                for (int i = 0; i < 256; ++i) {
+                    y[i] = int(std::lround(1.164 * (i - 16) * 65536));
+                    rv[i] = int(std::lround(1.793 * (i - 128) * 65536));
+                    gu[i] = int(std::lround(-0.213 * (i - 128) * 65536));
+                    gv[i] = int(std::lround(-0.533 * (i - 128) * 65536));
+                    bu[i] = int(std::lround(2.112 * (i - 128) * 65536));
+                }
+            }
+        } t;
+        auto c8 = [](int v) { return uint8_t(std::clamp((v + 32768) >> 16, 0, 255)); };
         const int w = p.kWidth, h = p.kHeight;
         std::vector<uint8_t> rgb(size_t(w) * h * 3);
         for (size_t i = 0; i < size_t(w) * h; ++i) {
-            const double y = 1.164 * (p.yuv[i * 3] - 16), u = p.yuv[i * 3 + 1] - 128.0, v = p.yuv[i * 3 + 2] - 128.0;
-            rgb[i * 3] = clamp8(y + 1.793 * v);
-            rgb[i * 3 + 1] = clamp8(y - 0.213 * u - 0.533 * v);
-            rgb[i * 3 + 2] = clamp8(y + 2.112 * u);
+            const uint8_t Y = p.yuv[i * 3], U = p.yuv[i * 3 + 1], V = p.yuv[i * 3 + 2];
+            const int y = t.y[Y];
+            rgb[i * 3] = c8(y + t.rv[V]);
+            rgb[i * 3 + 1] = c8(y + t.gu[U] + t.gv[V]);
+            rgb[i * 3 + 2] = c8(y + t.bu[U]);
         }
         tjhandle tj = tjInitCompress();
         unsigned char* buf = nullptr;
         unsigned long size = 0;
-        if (tj && tjCompress2(tj, rgb.data(), w, 0, h, TJPF_RGB, &buf, &size, TJSAMP_420, 80, TJFLAG_FASTDCT) == 0) {
+        if (tj && tjCompress2(tj, rgb.data(), w, 0, h, TJPF_RGB, &buf, &size, TJSAMP_420, 90, TJFLAG_FASTDCT) == 0) {
             jpeg_.assign(reinterpret_cast<char*>(buf), size);
             jpegSeq_ = p.seq;
         }

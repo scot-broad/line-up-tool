@@ -65,7 +65,7 @@ Then browse to `http://<server>/`. On a desktop-sized window the page does not s
   - **NO AUDIO** (greyed): the pair is silent, e.g. not carried by an embedder. It is never waited for.
   - **NO TONE:** audio is present, but there is no test burst on it.
   - **SPLIT:** the two channels of the pair differ by more than 1 ms. Both values are shown.
-- **Picture preview:** about 10 frames a second, for monitoring only. It is copied outside the measurement path and cannot affect it.
+- **Picture preview:** 960×540, about 12 frames a second, for monitoring only. It is copied outside the measurement path and cannot affect it.
 - **Generator:** plays FlashBeep or the Sync-it clip on the card's output, with an offset.
 - **Loopback calibration:** with a short cable from the output to the input, *Calibrate* measures the card's own delay (about +0.56 ms) and subtracts it from every reading from then on. The service refuses to calibrate if the input is not the card's own output: it checks for the FlashBeep frame code.
 - **Diagnostics:** counters, and a *Restart measurement* button.

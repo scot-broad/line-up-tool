@@ -5,7 +5,7 @@
 // The bar runs from twice the end-to-end early limit to twice the late limit (EBU R37:
 // -80 .. +120 ms), so zero is not centred: the scale follows the standard's asymmetry.
 const POLL_MS = 250;
-const PREVIEW_MS = 150;        // pause between preview frames
+const PREVIEW_MS = 50;         // pause between preview requests (new frames arrive at 12.5 a second)
 const $ = (id) => document.getElementById(id);
 
 let limits = { name: 'EBU R37', stage: { earlyMs: 5, lateMs: 15 }, endToEnd: { earlyMs: 40, lateMs: 60 } };
