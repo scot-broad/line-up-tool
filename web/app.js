@@ -12,6 +12,7 @@ let limits = { name: 'EBU R37', stage: { earlyMs: 5, lateMs: 15 }, endToEnd: { e
 let scaleMin = -80, scaleMax = 120;
 let limitsKey = '';
 let calWasRunning = false;
+let previewSeq = '';      // frame number of the picture shown
 let rows = [];
 let lastOk = 0;
 let busy = false;
@@ -270,16 +271,24 @@ function previewLoop() {
     return;
   }
   const next = () => setTimeout(previewLoop, PREVIEW_MS);
-  fetch('/api/preview.jpg', { cache: 'no-store' })
-    .then((res) => (res.status === 200 ? res.blob() : null))
+  fetch('/api/preview.jpg?since=' + previewSeq, { cache: 'no-store' })
+    .then((res) => {
+      if (res.status === 304) return 'same';  // no newer frame: keep the current picture
+      if (res.status !== 200) return null;
+      previewSeq = res.headers.get('X-Frame') || '';
+      return res.blob();
+    })
     .then((blob) => {
-      if (blob) {
+      if (blob === 'same') {
+        next();
+      } else if (blob) {
         const url = URL.createObjectURL(blob);
         img.onload = () => { URL.revokeObjectURL(url); frame.classList.add('live'); next(); };
         img.onerror = () => { URL.revokeObjectURL(url); next(); };
         img.src = url;
       } else {
         frame.classList.remove('live');
+        previewSeq = '';
         $('frame-msg').textContent = 'No picture';
         setTimeout(previewLoop, 1000);
       }

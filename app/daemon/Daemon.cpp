@@ -215,7 +215,7 @@ json Daemon::statusJson() {
 
 // ---------------------------------------------------------------- preview
 
-bool Daemon::previewJpeg(std::string& out) {
+bool Daemon::previewJpeg(std::string& out, uint64_t& seq) {
     hal::decklink::DeckLinkCapture::Preview p;
     bool fresh = false;
     {
@@ -261,6 +261,7 @@ bool Daemon::previewJpeg(std::string& out) {
     }
     if (jpeg_.empty()) return false;
     out = jpeg_;
+    seq = jpegSeq_;
     return true;
 }
 
@@ -492,7 +493,13 @@ int Daemon::run() {
 
     httplib::Server server;
     httpServer_ = &server;
-    server.new_task_queue = [] { return new httplib::ThreadPool(4); };
+    // cpp-httplib gives each open connection a worker thread for as long as the browser
+    // keeps it alive, and a browser keeps several. With a small pool a few open pages
+    // used every thread and new requests queued for seconds (the page showed NO
+    // CONNECTION). Threads are cheap here: 64 serves about ten browsers at once, and
+    // idle connections are closed after 2 s so a closed tab frees its threads quickly.
+    server.new_task_queue = [] { return new httplib::ThreadPool(64); };
+    server.set_keep_alive_timeout(2);
     if (!server.set_mount_point("/", cfg_.webRoot))
         std::fprintf(stderr, "avsyncd: web root %s not found; only the API is served\n", cfg_.webRoot.c_str());
     server.set_default_headers({{"Cache-Control", "no-store"}});
@@ -510,12 +517,25 @@ int Daemon::run() {
     };
 
     server.Get("/api/status", [&](const httplib::Request&, httplib::Response& res) { replyJson(res, statusJson()); });
-    server.Get("/api/preview.jpg", [&](const httplib::Request&, httplib::Response& res) {
+    // ?since=N (the X-Frame header of the last picture received) answers 304 when there is
+    // no newer frame, so a still picture is not sent again 12 times a second.
+    server.Get("/api/preview.jpg", [&](const httplib::Request& req, httplib::Response& res) {
         std::string jpg;
-        if (!cfg_.preview || !previewJpeg(jpg)) {
+        uint64_t seq = 0;
+        if (!cfg_.preview || !previewJpeg(jpg, seq)) {
             res.status = 204;
             return;
         }
+        if (req.has_param("since")) {
+            try {
+                if (std::stoull(req.get_param_value("since")) == seq) {
+                    res.status = 304;
+                    return;
+                }
+            } catch (...) {
+            }
+        }
+        res.set_header("X-Frame", std::to_string(seq));
         res.set_content(jpg, "image/jpeg");
     });
     server.Post("/api/generator", [&](const httplib::Request& req, httplib::Response& res) {

@@ -59,7 +59,8 @@ private:
 
     void captureLoop();
     nlohmann::json statusJson();
-    bool previewJpeg(std::string& out);
+    // The latest preview as JPEG, and its frame number. False if there is no picture.
+    bool previewJpeg(std::string& out, uint64_t& seq);
 
     // Generator. mode: "off", "flashbeep", "clip".
     // `pairs` (1-8) selects which audio pairs carry the test audio; empty = all.
