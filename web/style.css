@@ -16,7 +16,6 @@
   --accent: #6aa5e0;
   --mono: ui-monospace, "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --scale-w: 1fr;
 }
 
 * { box-sizing: border-box; }
@@ -50,11 +49,15 @@ button { font: inherit; }
 .headline { font-size: 20px; font-weight: 650; letter-spacing: .04em; }
 .guidance { margin: 4px 0 0; color: var(--muted); max-width: 90ch; }
 
-/* ---------- layout ---------- */
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 16px 20px 24px; }
-@media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+/* ---------- layout ----------
+   On a desktop-sized window the page is fixed: header, banner and meters stay put and
+   only the right-hand column (preview, generator, calibration ...) scrolls. On a narrow
+   or short screen it falls back to one ordinary scrolling column. */
+.layout { display: grid; grid-template-columns: minmax(0, 11fr) minmax(400px, 9fr); gap: 16px; padding: 16px 20px; }
 .panel { background: var(--panel); border: 1px solid var(--line); padding: 14px 16px; }
 .side { display: flex; flex-direction: column; gap: 16px; }
+.side > * { flex-shrink: 0; }
+
 .panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; }
 .hint { color: var(--faint); font-size: 12px; margin: 8px 0 0; }
 .note { color: var(--faint); font-size: 12px; margin: 14px 0 0; }
@@ -67,15 +70,15 @@ button { font: inherit; }
 .sw.ok { background: var(--ok); } .sw.warn { background: var(--warn); }
 .sw.bad { background: var(--bad); } .sw.off { background: var(--off); }
 
-.axis, .row { display: grid; grid-template-columns: 118px minmax(0, 1fr) 190px; gap: 14px; align-items: center; }
-.axis { margin-top: 14px; height: 30px; }
+.axis, .row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 150px; gap: 12px; align-items: center; }
+.axis { margin-top: 10px; height: 48px; }
 .scale { position: relative; height: 100%; border-bottom: 1px solid var(--line-strong); }
 .scale .tick-label {
   position: absolute; bottom: 4px; transform: translateX(-50%); font: 11px var(--mono); color: var(--faint);
 }
 .scale .tick-label.major { color: var(--muted); }
-.dir { position: absolute; top: 0; font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
-.dir.early { left: 0; } .dir.late { right: 0; }
+.dir { align-self: end; font-size: 11px; line-height: 1.3; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.dir.early { text-align: right; } .dir.late { text-align: left; }
 
 .rows { list-style: none; margin: 0; padding: 0; }
 .row { padding: 10px 0; border-bottom: 1px solid var(--line); min-height: 64px; }
@@ -83,22 +86,28 @@ button { font: inherit; }
 .pair-name { font-weight: 600; }
 .pair-ch { color: var(--muted); font-size: 12px; }
 
-.bar { position: relative; height: 26px; background: #15181a; border: 1px solid var(--line); overflow: hidden; }
-.bar .band { position: absolute; top: 0; bottom: 0; background: rgba(63, 174, 106, .10);
-  border-left: 1px solid rgba(63, 174, 106, .35); border-right: 1px solid rgba(63, 174, 106, .35); }
+.bar { position: relative; height: clamp(24px, 55%, 44px); background: #15181a; border: 1px solid var(--line); overflow: hidden; }
+.bar .band { position: absolute; top: 0; bottom: 0; }
+.bar .band.e2e { background: rgba(214, 160, 43, .07);
+  border-left: 1px solid rgba(214, 160, 43, .45); border-right: 1px solid rgba(214, 160, 43, .45); }
+.bar .band.stage { background: rgba(63, 174, 106, .14);
+  border-left: 1px solid rgba(63, 174, 106, .55); border-right: 1px solid rgba(63, 174, 106, .55); }
+.scale .limit { position: absolute; top: 0; transform: translateX(-50%); font: 10px var(--mono); white-space: nowrap; }
+.scale .limit.stage { color: var(--ok); top: 15px; }
+.scale .limit.e2e { color: var(--warn); }
 .bar .ticks { position: absolute; inset: 0; }
 .bar .ticks i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
 .bar .ticks i.major { background: var(--line-strong); }
 .bar .zero { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: var(--muted); }
-.bar .fill { position: absolute; top: 7px; bottom: 7px; background: var(--ok); opacity: .55; display: none; }
+.bar .fill { position: absolute; top: 28%; bottom: 28%; background: var(--ok); opacity: .55; display: none; }
 .bar .marker { position: absolute; top: 2px; bottom: 2px; width: 4px; margin-left: -2px; background: var(--ok); display: none; }
-.bar .marker.clipped-left, .bar .marker.clipped-right { width: 0; height: 0; background: none; top: 6px;
+.bar .marker.clipped-left, .bar .marker.clipped-right { width: 0; height: 0; background: none; top: calc(50% - 7px);
   border-top: 7px solid transparent; border-bottom: 7px solid transparent; }
 .bar .marker.clipped-left { border-right: 10px solid var(--bad); margin-left: 0; }
 .bar .marker.clipped-right { border-left: 10px solid var(--bad); margin-left: -10px; }
 
 .value-col { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
-.value { font-size: 24px; font-weight: 600; line-height: 1.1; }
+.value { font-size: 22px; font-weight: 600; line-height: 1.1; }
 .sub { color: var(--muted); font-size: 12px; min-height: 1.4em; }
 
 .row[data-level="ok"] .fill, .row[data-level="ok"] .marker:not([class*=clipped]) { background: var(--ok); }
@@ -164,3 +173,29 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .help ol { margin: 10px 0 0; padding-left: 18px; color: var(--muted); }
 .help li { margin-bottom: 6px; }
 .help b { color: var(--text); font-weight: 600; }
+
+/* ---------- screen sizes (last, so they override the rules above) ---------- */
+@media (min-width: 1100px) and (min-height: 680px) {
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  .layout { flex: 1; min-height: 0; }
+  .pairs { display: flex; flex-direction: column; min-height: 0; }
+  .rows { flex: 1; min-height: 0; display: grid; grid-template-rows: repeat(8, minmax(0, 1fr)); }
+  .row { min-height: 0; padding: 4px 0; }
+  .side { overflow-y: auto; min-height: 0; padding-right: 6px; scrollbar-gutter: stable; }
+  .side::-webkit-scrollbar { width: 8px; }
+  .side::-webkit-scrollbar-thumb { background: var(--line-strong); }
+}
+@media (max-width: 1099px), (max-height: 679px) {
+  .layout { grid-template-columns: minmax(0, 1fr); padding-bottom: 24px; }
+}
+@media (max-width: 600px) {
+  .top, .layout { padding-left: 10px; padding-right: 10px; }
+  .banner { margin: 10px 10px 0; }
+  .panel { padding: 12px 10px; }
+  .axis, .row { grid-template-columns: 48px minmax(0, 1fr) 92px; gap: 8px; }
+  .value { font-size: 17px; }
+  .sub { font-size: 11px; }
+  .pair-ch { font-size: 11px; }
+  .dir { font-size: 9px; letter-spacing: 0; }
+}

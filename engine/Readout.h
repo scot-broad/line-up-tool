@@ -22,9 +22,29 @@
 
 namespace avsync::engine {
 
+// A permitted range of sync error. Both values are magnitudes in ms: `earlyMs` is how far
+// the sound may lead the picture, `lateMs` how far it may lag.
+struct SyncLimits {
+    double earlyMs = 0;
+    double lateMs = 0;
+    bool contains(double valueMs) const { return valueMs >= -earlyMs && valueMs <= lateMs; }
+};
+
+// Default limits: EBU R37-2007. Each stage of a chain: sound 5 ms early to 15 ms late.
+// End to end, at any output intended for emission: 40 ms early to 60 ms late.
+struct SyncStandard {
+    std::string name = "EBU R37";
+    SyncLimits stage{5, 15};
+    SyncLimits endToEnd{40, 60};
+};
+
+// Where a reading falls against the standard.
+enum class SyncGrade { None, Stage, EndToEnd, Outside };
+const char* toString(SyncGrade g);
+
 struct ReadoutConfig {
     double loopbackCorrectionMs = 0;  // added to every raw reading (instrument calibration)
-    double toleranceMs = 20;          // within +/- this is "in tolerance" (half a frame at 25 fps)
+    SyncStandard standard;
     double absentBelowDbfs = -90;
     double splitAboveMs = 1.0;
 };
@@ -51,7 +71,7 @@ struct PairReadout {
     PairState state = PairState::NotMeasured;
     std::optional<double> valueMs;  // calibrated; the mean of the two when both are locked
     std::optional<double> skewMs;   // left - right, when both are locked
-    bool inTolerance = false;
+    SyncGrade grade = SyncGrade::None;  // None when there is no value
     std::string text;               // one line for the operator
     ChannelReadout left, right;
 };

@@ -23,10 +23,11 @@ curl -s localhost/api/status | python3 -m json.tool | less
 | # | Do | Pass if | Result |
 |---|---|---|---|
 | 1.1 | Open http://192.168.1.221/ from your desk PC, and from a tablet or phone if you have one. | The page loads. The banner says MEASURING, pattern Sync-it, period 1.00 s, calibration −0.56 ms. | |
-| 1.2 | Look at the pair rows. | Pairs 1, 2, 3 and 5 read **−12.0 ms, audio early**, as green bars left of zero. Pairs 4, 6, 7 and 8 are grey, NO AUDIO. | |
-| 1.3 | Generator: set the offset to 30 and press *Sync-it clip* again (or change the offset field). | After about 4 s the readings are +30.0 ms in amber. At 60 ms they are red, and at 150 ms an arrow shows at the right edge. | |
+| 1.2 | Look at the pair rows. | Pairs 1, 2, 3 and 5 read **−12.0 ms, audio early**, as amber bars left of zero (beyond R37's 5 ms early per-stage limit). Pairs 4, 6, 7 and 8 are grey, NO AUDIO. | |
+| 1.3 | Generator: set the offset to 10, then 30, 80 and 150. | After about 4 s at each: +10.0 green; +30.0 amber; +80.0 red; at 150 an arrow at the right edge (the scale ends at +120). | |
 | 1.4 | Generator: *FlashBeep* at 0. | All 8 pairs read 0.0 ms (±0.1); pattern FlashBeep; period 2.00 s; Input shows "(own output)". | |
-| 1.5 | Readability: look at the page from across the room. Is it clear and easy to read? | Your judgement. Note anything to change: sizes, colours, wording, the ±100 ms scale. | |
+| 1.5 | Readability: look at the page from across the room. Is it clear and easy to read? | Your judgement. Note anything to change: sizes, colours, wording, the scale. | |
+| 1.6 | Make the browser window smaller, then larger. | On a desktop-sized window only the right-hand column scrolls; header, status and meters stay put. When narrow, the page becomes one scrolling column. | |
 
 ## 2. Interruptions (the cable-pull test postponed from Phase 3)
 

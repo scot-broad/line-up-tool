@@ -51,12 +51,16 @@ journalctl -u avsyncd -f                                               # log
 sudo systemctl restart avsyncd                                         # after a rebuild
 ```
 
-Then browse to `http://<server>/`. The page shows:
+Then browse to `http://<server>/`. On a desktop-sized window the page does not scroll, apart from the right-hand column (preview, generator, calibration, help, diagnostics). The page shows:
 
 - **Status line:** NO SIGNAL / WRONG FORMAT / NO TEST PATTERN / NO AUDIO / ACQUIRING / MEASURING, with what to do about it.
 - **One bar per audio pair** (pair 1 = channels 1/2 … pair 8 = channels 15/16):
-  - The bar runs from −100 to +100 ms, and positive = audio late.
-  - Green is within ±`tolerance_ms` (default 20 ms, half a frame), amber within twice that, red beyond. Off-scale values show an arrow.
+  - Positive = audio late. The colours follow **EBU R37-2007**:
+    - green: within the per-stage limits, 5 ms early to 15 ms late;
+    - amber: within the end-to-end limits for an output feeding transmission, 40 ms early to 60 ms late;
+    - red: outside both.
+  - A SPLIT pair is coloured by its worse channel. The limits can be changed in the config (`stage_limits_ms`, `end_to_end_limits_ms`).
+  - The bar runs from twice the early end-to-end limit to twice the late one (−80 to +120 ms), so zero is left of centre. Off-scale values show an arrow.
   - **NO AUDIO** (greyed): the pair is silent, e.g. not carried by an embedder. It is never waited for.
   - **NO TONE:** audio is present, but there is no test burst on it.
   - **SPLIT:** the two channels of the pair differ by more than 1 ms. Both values are shown.

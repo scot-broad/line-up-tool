@@ -135,14 +135,14 @@ json Daemon::statusJson() {
     engine::ReadoutConfig rc;
     Calibration cal;
     std::vector<int> channels;
-    double tolerance;
+    engine::SyncStandard standard;
     {
         std::lock_guard<std::mutex> lock(cfgMutex_);
         cal = cfg_.calibration;
         rc.loopbackCorrectionMs = cal.loopbackCorrectionMs;
-        rc.toleranceMs = cfg_.toleranceMs;
+        rc.standard = cfg_.standard;
         channels = cfg_.channels;
-        tolerance = cfg_.toleranceMs;
+        standard = cfg_.standard;
     }
     const engine::Readout r = engine::makeReadout(s.status, channels, rc, s.detectedFormat);
 
@@ -157,7 +157,9 @@ json Daemon::statusJson() {
                                        "retries every 2 s.";
     j["pattern"] = r.pattern;
     j["periodMs"] = optJson(r.periodMs);
-    j["toleranceMs"] = tolerance;
+    j["limits"] = {{"name", standard.name},
+                   {"stage", {{"earlyMs", standard.stage.earlyMs}, {"lateMs", standard.stage.lateMs}}},
+                   {"endToEnd", {{"earlyMs", standard.endToEnd.earlyMs}, {"lateMs", standard.endToEnd.lateMs}}}};
     j["pairsPresent"] = r.pairsPresent;
     j["pairsLocked"] = r.pairsLocked;
     json pairs = json::array();
@@ -179,7 +181,7 @@ json Daemon::statusJson() {
                          {"state", engine::toString(p.state)},
                          {"valueMs", optJson(p.valueMs)},
                          {"skewMs", optJson(p.skewMs)},
-                         {"inTolerance", p.inTolerance},
+                         {"grade", engine::toString(p.grade)},
                          {"text", p.text},
                          {"left", ch(p.left)},
                          {"right", ch(p.right)}});

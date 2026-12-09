@@ -27,7 +27,17 @@ Config loadConfig(const std::string& path, bool& existed) {
         if (n["http_port"]) c.httpPort = n["http_port"].as<int>();
         if (n["web_root"]) c.webRoot = n["web_root"].as<std::string>();
         if (n["channels"]) c.channels = n["channels"].as<std::vector<int>>();
-        if (n["tolerance_ms"]) c.toleranceMs = n["tolerance_ms"].as<double>();
+        // tolerance_ms (before the EBU R37 limits) is ignored and dropped on the next save.
+        if (n["limits_name"]) c.standard.name = n["limits_name"].as<std::string>();
+        auto limits = [&](const char* key, engine::SyncLimits& l) {
+            if (!n[key]) return;
+            const auto v = n[key].as<std::vector<double>>();
+            if (v.size() != 2 || v[0] < 0 || v[1] < 0)
+                throw std::runtime_error(path + ": " + key + " must be [early_ms, late_ms], both >= 0");
+            l = {v[0], v[1]};
+        };
+        limits("stage_limits_ms", c.standard.stage);
+        limits("end_to_end_limits_ms", c.standard.endToEnd);
         if (n["preview"]) c.preview = n["preview"].as<bool>();
         if (n["clip"]) c.clip = n["clip"].as<std::string>();
         if (const YAML::Node cal = n["calibration"]) {
@@ -55,7 +65,11 @@ void saveConfig(const std::string& path, const Config& c) {
     out << YAML::Key << "http_port" << YAML::Value << c.httpPort;
     out << YAML::Key << "web_root" << YAML::Value << c.webRoot;
     out << YAML::Key << "channels" << YAML::Value << YAML::Flow << c.channels;
-    out << YAML::Key << "tolerance_ms" << YAML::Value << c.toleranceMs;
+    out << YAML::Key << "limits_name" << YAML::Value << c.standard.name;
+    out << YAML::Key << "stage_limits_ms" << YAML::Value << YAML::Flow
+        << std::vector<double>{c.standard.stage.earlyMs, c.standard.stage.lateMs};
+    out << YAML::Key << "end_to_end_limits_ms" << YAML::Value << YAML::Flow
+        << std::vector<double>{c.standard.endToEnd.earlyMs, c.standard.endToEnd.lateMs};
     out << YAML::Key << "preview" << YAML::Value << c.preview;
     out << YAML::Key << "clip" << YAML::Value << c.clip;
     out << YAML::Key << "calibration" << YAML::Value << YAML::BeginMap;

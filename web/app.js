@@ -2,12 +2,15 @@
 // row per audio pair. No framework and no external assets.
 'use strict';
 
-const SCALE_MS = 100;          // bar range: -SCALE_MS .. +SCALE_MS
+// The bar runs from twice the end-to-end early limit to twice the late limit (EBU R37:
+// -80 .. +120 ms), so zero is not centred: the scale follows the standard's asymmetry.
 const POLL_MS = 250;
 const PREVIEW_MS = 150;        // pause between preview frames
 const $ = (id) => document.getElementById(id);
 
-let tolerance = 20;
+let limits = { name: 'EBU R37', stage: { earlyMs: 5, lateMs: 15 }, endToEnd: { earlyMs: 40, lateMs: 60 } };
+let scaleMin = -80, scaleMax = 120;
+let limitsKey = '';
 let rows = [];
 let lastOk = 0;
 let busy = false;
@@ -16,19 +19,42 @@ let offsetSynced = false;
 // ---------- static parts ----------
 
 function pct(ms) {
-  const v = Math.max(-SCALE_MS, Math.min(SCALE_MS, ms));
-  return ((v + SCALE_MS) / (2 * SCALE_MS)) * 100;
+  const v = Math.max(scaleMin, Math.min(scaleMax, ms));
+  return ((v - scaleMin) / (scaleMax - scaleMin)) * 100;
+}
+
+// Labelled tick spacing: about one label per 60 px of bar.
+function tickStep() {
+  const span = scaleMax - scaleMin;
+  const px = $('scale').clientWidth || 800;
+  for (const s of [10, 20, 40, 50, 100, 200]) if ((px * s) / span >= 60) return s;
+  return 500;
 }
 
 function buildScale() {
   const scale = $('scale');
-  scale.querySelectorAll('.tick-label').forEach((e) => e.remove());
-  for (let ms = -SCALE_MS; ms <= SCALE_MS; ms += 20) {
+  scale.querySelectorAll('.tick-label, .limit').forEach((e) => e.remove());
+  const step = tickStep();
+  for (let ms = Math.ceil(scaleMin / step) * step; ms <= scaleMax; ms += step) {
+    if (ms <= scaleMin || ms >= scaleMax) continue;
     const l = document.createElement('span');
-    l.className = 'tick-label' + (ms % 40 === 0 ? ' major' : '');
+    l.className = 'tick-label' + (ms === 0 ? ' major' : '');
     l.style.left = pct(ms) + '%';
-    l.textContent = ms > 0 ? '+' + ms : String(ms);
-    if (ms !== -SCALE_MS && ms !== SCALE_MS) scale.appendChild(l);
+    l.textContent = ms > 0 ? '+' + ms : ms < 0 ? '−' + -ms : '0';
+    scale.appendChild(l);
+  }
+  const lim = (cls, ms) => {
+    const l = document.createElement('span');
+    l.className = 'limit ' + cls;
+    l.style.left = pct(ms) + '%';
+    l.textContent = ms > 0 ? '+' + ms : '−' + -ms;
+    scale.appendChild(l);
+  };
+  lim('e2e', -limits.endToEnd.earlyMs); lim('e2e', limits.endToEnd.lateMs);
+  // The per-stage labels sit close together: drop them on a narrow bar (the band still shows).
+  const px = scale.clientWidth || 800;
+  if ((px * (limits.stage.earlyMs + limits.stage.lateMs)) / (scaleMax - scaleMin) >= 36) {
+    lim('stage', -limits.stage.earlyMs); lim('stage', limits.stage.lateMs);
   }
 }
 
@@ -41,18 +67,13 @@ function buildRows() {
     const li = tpl.content.firstElementChild.cloneNode(true);
     li.querySelector('.pair-name').textContent = 'Pair ' + p;
     li.querySelector('.pair-ch').textContent = 'Ch ' + (2 * p - 1) + ' / ' + 2 * p;
-    const ticks = li.querySelector('.ticks');
-    for (let ms = -SCALE_MS + 20; ms < SCALE_MS; ms += 20) {
-      const t = document.createElement('i');
-      if (ms % 40 === 0) t.className = 'major';
-      t.style.left = pct(ms) + '%';
-      ticks.appendChild(t);
-    }
-    li.querySelector('.zero').style.left = pct(0) + '%';
     list.appendChild(li);
     rows.push({
       el: li,
-      band: li.querySelector('.band'),
+      ticks: li.querySelector('.ticks'),
+      zero: li.querySelector('.zero'),
+      stage: li.querySelector('.band.stage'),
+      e2e: li.querySelector('.band.e2e'),
       fill: li.querySelector('.fill'),
       marker: li.querySelector('.marker'),
       value: li.querySelector('.value'),
@@ -61,13 +82,31 @@ function buildRows() {
   }
 }
 
-function setBand() {
-  $('tol').textContent = fmt(tolerance, 0);
-  $('tol2').textContent = fmt(2 * tolerance, 0);
+// Draws everything that depends on the limits: scale, bands, ticks and legend.
+function setLimits(l) {
+  limits = l;
+  scaleMin = -2 * l.endToEnd.earlyMs || -80;
+  scaleMax = 2 * l.endToEnd.lateMs || 120;
+  buildScale();
+  const span = (lo, hi) => ({ left: pct(lo) + '%', width: (pct(hi) - pct(lo)) + '%' });
+  const step = tickStep() / 2;
   for (const r of rows) {
-    r.band.style.left = pct(-tolerance) + '%';
-    r.band.style.width = (pct(tolerance) - pct(-tolerance)) + '%';
+    Object.assign(r.stage.style, span(-l.stage.earlyMs, l.stage.lateMs));
+    Object.assign(r.e2e.style, span(-l.endToEnd.earlyMs, l.endToEnd.lateMs));
+    r.ticks.textContent = '';
+    for (let ms = Math.ceil(scaleMin / step) * step; ms < scaleMax; ms += step) {
+      if (ms <= scaleMin || ms === 0) continue;
+      const t = document.createElement('i');
+      if (ms % (2 * step) === 0) t.className = 'major';
+      t.style.left = pct(ms) + '%';
+      r.ticks.appendChild(t);
+    }
+    r.zero.style.left = pct(0) + '%';
   }
+  const range = (x) => x.earlyMs + ' ms early to ' + x.lateMs + ' ms late';
+  $('lg-stage').textContent = 'per stage: ' + range(l.stage);
+  $('lg-e2e').textContent = 'end to end: ' + range(l.endToEnd);
+  $('lg-name').textContent = l.name;
 }
 
 // ---------- formatting ----------
@@ -80,10 +119,7 @@ function signed(v, digits = 1) {
   if (Number(s) === 0) return (0).toFixed(digits);
   return (v > 0 ? '+' : '−') + s;
 }
-function level(ms) {
-  const a = Math.abs(ms);
-  return a <= tolerance ? 'ok' : a <= 2 * tolerance ? 'warn' : 'bad';
-}
+const LEVEL = { stage: 'ok', endToEnd: 'warn', outside: 'bad' };
 
 // ---------- drawing ----------
 
@@ -103,7 +139,7 @@ function drawPair(r, p) {
     if (p.state === 'NO TONE') r.sub.textContent = 'Audio present, no test tone';
     return;
   }
-  const lv = level(v);
+  const lv = LEVEL[p.grade] || '';
   el.dataset.level = lv;
   r.value.classList.remove('small');
   r.value.textContent = signed(v) + ' ms';
@@ -120,7 +156,7 @@ function drawPair(r, p) {
   r.fill.style.left = Math.min(x0, x) + '%';
   r.fill.style.width = Math.abs(x - x0) + '%';
   r.marker.style.display = 'block';
-  r.marker.className = 'marker' + (v < -SCALE_MS ? ' clipped-left' : v > SCALE_MS ? ' clipped-right' : '');
+  r.marker.className = 'marker' + (v < scaleMin ? ' clipped-left' : v > scaleMax ? ' clipped-right' : '');
   r.marker.style.left = x + '%';
 }
 
@@ -128,8 +164,8 @@ function bannerLevel(j) {
   switch (j.headline) {
     case 'MEASURING': {
       const vals = j.pairs.filter((p) => p.valueMs !== null && (p.state === 'LOCKED' || p.state === 'SPLIT'));
-      if (vals.some((p) => Math.abs(p.valueMs) > 2 * j.toleranceMs)) return 'bad';
-      if (vals.some((p) => Math.abs(p.valueMs) > j.toleranceMs) || j.pairs.some((p) => p.state === 'SPLIT')) return 'warn';
+      if (vals.some((p) => p.grade === 'outside')) return 'bad';
+      if (vals.some((p) => p.grade === 'endToEnd') || j.pairs.some((p) => p.state === 'SPLIT')) return 'warn';
       return 'ok';
     }
     case 'ACQUIRING': return 'idle';
@@ -139,7 +175,7 @@ function bannerLevel(j) {
 }
 
 function draw(j) {
-  if (j.toleranceMs !== tolerance) { tolerance = j.toleranceMs; setBand(); }
+  if (j.limits && JSON.stringify(j.limits) !== limitsKey) { limitsKey = JSON.stringify(j.limits); setLimits(j.limits); }
   $('device').textContent = j.device.open ? j.device.name + ' · driver ' + j.device.driver : 'no device';
   $('headline').textContent = j.headline;
   $('guidance').textContent = j.guidance;
@@ -268,9 +304,10 @@ function wire() {
   $('reset').addEventListener('click', () => post('/api/reset'));
 }
 
-buildScale();
 buildRows();
-setBand();
+setLimits(limits);
+let resizeTimer = 0;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => setLimits(limits), 150); });
 wire();
 poll();
 previewLoop();

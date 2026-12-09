@@ -19,6 +19,16 @@ const char* toString(PairState s) {
     return "?";
 }
 
+const char* toString(SyncGrade g) {
+    switch (g) {
+        case SyncGrade::None: return "";
+        case SyncGrade::Stage: return "stage";
+        case SyncGrade::EndToEnd: return "endToEnd";
+        case SyncGrade::Outside: return "outside";
+    }
+    return "?";
+}
+
 namespace {
 
 std::string fmtMs(double v) {
@@ -102,7 +112,20 @@ PairReadout pairReadout(int p, const MeasurementStatus& s, const std::vector<int
         r.state = noTone ? PairState::NoTone : PairState::Acquiring;
         r.text = noTone ? "Audio present, no test tone" : "Acquiring";
     }
-    if (r.valueMs) r.inTolerance = std::fabs(*r.valueMs) <= cfg.toleranceMs;
+    if (r.valueMs) {
+        const SyncStandard& st = cfg.standard;
+        // A SPLIT pair is graded on its worse channel, not the mean of the two.
+        std::vector<double> vs;
+        if (r.state == PairState::Split) vs = {*L.valueMs, *R.valueMs};
+        else vs = {*r.valueMs};
+        r.grade = SyncGrade::Stage;
+        for (double v : vs) {
+            const SyncGrade g = st.stage.contains(v) ? SyncGrade::Stage
+                                : st.endToEnd.contains(v) ? SyncGrade::EndToEnd
+                                                          : SyncGrade::Outside;
+            if (int(g) > int(r.grade)) r.grade = g;
+        }
+    }
     return r;
 }
 
@@ -122,8 +145,12 @@ Readout makeReadout(const MeasurementStatus& s, const std::vector<int>& measured
             if (r.pattern.empty() && !c->pattern.empty() && c->state == ChannelState::Locked) r.pattern = c->pattern;
     }
 
-    char tol[48];
-    std::snprintf(tol, sizeof tol, "%.0f ms", cfg.toleranceMs);
+    const SyncStandard& st = cfg.standard;
+    char limits[200];
+    std::snprintf(limits, sizeof limits,
+                  "Green = within the %s per-stage limits (%g ms early to %g ms late); amber = within its "
+                  "end-to-end limits (%g ms early to %g ms late); red = outside.",
+                  st.name.c_str(), st.stage.earlyMs, st.stage.lateMs, st.endToEnd.earlyMs, st.endToEnd.lateMs);
     switch (s.state) {
         case GlobalState::NoSignal:
             r.headline = "NO SIGNAL";
@@ -158,8 +185,8 @@ Readout makeReadout(const MeasurementStatus& s, const std::vector<int>& measured
                 r.guidance = "Test pattern seen. Waiting for stable readings, which takes about 3 flashes.";
             } else {
                 r.headline = "MEASURING";
-                r.guidance = "Positive = audio late (behind the picture). Green = within ±" + std::string(tol) +
-                             ". Pairs shown grey carry no audio.";
+                r.guidance = "Positive = audio late (behind the picture). " + std::string(limits) +
+                             " Pairs shown grey carry no audio.";
             }
             break;
     }

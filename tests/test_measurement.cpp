@@ -389,7 +389,7 @@ TEST_CASE("Readout: a stripped pair is greyed out, the others read, and nothing 
     REQUIRE(r.pairs.size() == 8);
     REQUIRE(r.pairs[0].state == PairState::Locked);
     REQUIRE(*r.pairs[0].valueMs == Approx(-0.5).margin(0.05));
-    REQUIRE(r.pairs[0].inTolerance);
+    REQUIRE(r.pairs[0].grade == SyncGrade::Stage);
     for (int p = 1; p < 8; ++p) REQUIRE(r.pairs[size_t(p)].state == PairState::Absent);
     REQUIRE(r.pairsPresent == 1);
     REQUIRE(r.pairsLocked == 1);
@@ -403,4 +403,33 @@ TEST_CASE("Readout: no signal and wrong format give guidance and no values") {
     REQUIRE(r.guidance.find("1080p25") != std::string::npos);
     REQUIRE_FALSE(r.pairs[0].valueMs);
     REQUIRE(r.pairs[1].state == PairState::NotMeasured);
+}
+
+TEST_CASE("Readout: readings are graded against the EBU R37 limits") {
+    auto grade = [](double l, double r) {
+        MeasurementStatus s;
+        s.state = GlobalState::Measuring;
+        s.peakDbfs = {-10, -10};
+        for (int ch : {1, 2}) {
+            ChannelStatus c;
+            c.channel = ch;
+            c.state = ChannelState::Locked;
+            c.valueMs = ch == 1 ? l : r;
+            s.channels.push_back(c);
+        }
+        return makeReadout(s, {1, 2}, {}).pairs[0].grade;
+    };
+    // Per stage: 5 ms early to 15 ms late. End to end: 40 ms early to 60 ms late.
+    REQUIRE(grade(0, 0) == SyncGrade::Stage);
+    REQUIRE(grade(-5, -5) == SyncGrade::Stage);
+    REQUIRE(grade(15, 15) == SyncGrade::Stage);
+    REQUIRE(grade(-6, -6) == SyncGrade::EndToEnd);
+    REQUIRE(grade(16, 16) == SyncGrade::EndToEnd);
+    REQUIRE(grade(-40, -40) == SyncGrade::EndToEnd);
+    REQUIRE(grade(60, 60) == SyncGrade::EndToEnd);
+    REQUIRE(grade(-41, -41) == SyncGrade::Outside);
+    REQUIRE(grade(61, 61) == SyncGrade::Outside);
+    // A split pair is graded on its worse channel: L in limits, R 70 ms late.
+    REQUIRE(grade(0, 70) == SyncGrade::Outside);
+    REQUIRE(grade(-30, 2) == SyncGrade::EndToEnd);
 }

@@ -2,6 +2,8 @@
 // The daemon rewrites the file when the calibration changes; other keys are kept.
 #pragma once
 
+#include "engine/Readout.h"
+
 #include <string>
 #include <vector>
 
@@ -21,7 +23,7 @@ struct Config {
     int httpPort = 80;
     std::string webRoot = "/home/broadcasting/avsync/web";
     std::vector<int> channels;        // measured channels; default 1-16
-    double toleranceMs = 20;          // green band: +/- this
+    engine::SyncStandard standard;    // sync limits for the colours (default EBU R37)
     bool preview = true;              // send a picture preview to the browser
     std::string clip;                 // prefix for the generator's clip mode (scripts/prepare_clip.sh)
     Calibration calibration;

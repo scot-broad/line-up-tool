@@ -30,22 +30,19 @@
     <div class="pairs-head">
       <h2>Offset per audio pair</h2>
       <div class="legend">
-        <span><i class="sw ok"></i>within ±<span id="tol">20</span> ms</span>
-        <span><i class="sw warn"></i>within ±<span id="tol2">40</span> ms</span>
-        <span><i class="sw bad"></i>beyond</span>
+        <span><i class="sw ok"></i><span id="lg-stage">per stage</span></span>
+        <span><i class="sw warn"></i><span id="lg-e2e">end to end</span></span>
+        <span><i class="sw bad"></i>outside</span>
         <span><i class="sw off"></i>no audio</span>
       </div>
     </div>
     <div class="axis" aria-hidden="true">
-      <div class="label-col"></div>
-      <div class="scale" id="scale">
-        <span class="dir early">audio early</span>
-        <span class="dir late">audio late</span>
-      </div>
-      <div class="value-col"></div>
+      <div class="dir early">← audio<br>early</div>
+      <div class="scale" id="scale"></div>
+      <div class="dir late">audio →<br>late</div>
     </div>
     <ol class="rows" id="rows"></ol>
-    <p class="note">Positive = audio late (behind the picture). One frame = 40 ms. Values include the loopback calibration.</p>
+    <p class="note">Positive = audio late (behind the picture). One frame = 40 ms. Limits: <span id="lg-name">EBU R37</span>. Values include the loopback calibration.</p>
   </section>
 
   <aside class="side">
@@ -96,7 +93,7 @@
         <li>Feed the chain under test with the <b>Sync-it 1080i50</b> clip (e.g. from the HyperDeck), or set the generator here to FlashBeep and route the card's output into the chain.</li>
         <li>Connect the end of the chain to the card's <b>SDI input</b>. The input must be 1080i 50.</li>
         <li>Wait for <b>LOCKED</b> on each pair, about 3 flashes (3–6 s).</li>
-        <li>Read the offset: positive means the audio is late. Within the green band is within half a frame.</li>
+        <li>Read the offset: positive means the audio is late. <b>Green</b> is within the EBU R37 limits for one stage of a chain (5 ms early to 15 ms late). <b>Amber</b> is within its end-to-end limits for an output feeding transmission (40 ms early to 60 ms late). <b>Red</b> is outside both.</li>
         <li>Grey pairs carry no audio, e.g. pairs the embedder does not carry. They are not waited for.</li>
         <li><b>SPLIT</b> means the two channels of a pair differ by more than 1 ms; both values are shown.</li>
       </ol>
@@ -116,7 +113,8 @@
       <span class="pair-ch"></span>
     </div>
     <div class="bar">
-      <div class="band"></div>
+      <div class="band e2e"></div>
+      <div class="band stage"></div>
       <div class="ticks"></div>
       <div class="zero"></div>
       <div class="fill"></div>
